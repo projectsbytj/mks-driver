@@ -1,0 +1,16 @@
+# Private: personal notes and the copyrighted MKS manual. Never commit.
+PLAN.md
+*Plan.md
+docs/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+
+# PlatformIO build output
+.pio/

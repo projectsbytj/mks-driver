@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mks-driver"
+version = "0.1.0.dev0"
+description = "Minimal, bench-verified CAN driver for the MKS SERVO42D closed-loop stepper"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["python-can>=4.6"]
+
+[project.optional-dependencies]
+# Bench tools: pyserial reads the ESP32 encoder, platformio builds its firmware.
+dev = ["pyserial>=3.5", "pytest>=8", "platformio>=6.1"]
+
+[tool.setuptools]
+packages = ["mks_driver"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Lets the tests import bench/ scripts, which are not part of the installed package.
+pythonpath = ["."]
