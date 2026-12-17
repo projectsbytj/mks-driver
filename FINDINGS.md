@@ -1,6 +1,24 @@
 # Findings
 
-Results from the bench, each with its evidence. No bench test has been run yet.
+Results from the bench, each with its evidence. The motor has not been commanded yet.
+
+## Encoder rig check (Phase 1)
+
+The shaft was turned by hand, one turn at a time to a mark, with the motor unpowered.
+Trace: `traces/phase1_one_turn.csv.gz` (90 s at 500 Hz).
+
+| Hold | Expected | Measured | Difference |
+|---|---|---|---|
+| After 1 turn | 2400 | +2428 | 28 counts (4.2°) |
+| Back at the mark | 0 | -1 | 1 count |
+| 1 turn the other way | -2400 | -2400 | 0 |
+| Back at the mark | 0 | +5 | 5 counts |
+
+- **Scale:** 2400 counts per turn, as expected. The differences include how accurately a
+  hand can stop at a mark, so they are not a measure of the encoder's accuracy.
+- **Stream:** 45023 samples, 0 missed, `dropped=0`, `resyncs=0`.
+- **Sign:** the instructed first turn was clockwise, seen from the encoder end looking
+  toward the motor, and it counted up. *Operator confirmation of that direction pending.*
 
 ## Errors in the manual
 

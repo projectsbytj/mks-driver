@@ -4,9 +4,8 @@ A small, synchronous Python driver for the **MKS SERVO42D** closed-loop stepper 
 CAN. Every behaviour it relies on is checked on a bench rig against an external encoder,
 because the manual contradicts itself in places.
 
-> **Status: Phase 0 of 7.** Only the offline parts exist: frame encoding, the encoder
-> firmware and the encoder reader. Nothing here can command a motor yet, and nothing has
-> been tested on hardware yet.
+> **Status: Phase 1 of 7.** Frame encoding is tested offline, and the external encoder rig
+> is checked by hand on real hardware. Nothing here can command a motor yet.
 
 ## Design
 
@@ -24,7 +23,7 @@ because the manual contradicts itself in places.
 | `bench/encoder_reader.py` | Reads the external encoder through the ESP32-S3 |
 | `firmware/encoder_esp32s3/` | PlatformIO firmware for that ESP32-S3 |
 | `tests/` | Offline tests; no hardware needed |
-| `traces/` | Recordings from the real motor (empty until Phase 2) |
+| `traces/` | Recordings from the bench rig, gzipped |
 | `FINDINGS.md` | Bench results and errors found in the manual |
 
 ## Install
@@ -80,6 +79,10 @@ A value that does not fit raises `OverflowError`. Impossible frames raise `Frame
 
 A 600 PPR quadrature encoder (2400 counts/rev) is coupled to the motor shaft and counted
 by an ESP32-S3: A on GPIO 4, B on GPIO 5, each with a 4.7 kΩ pull-up to 3.3 V.
+
+The encoder needs 5 V. On some ESP32-S3 boards the `5Vin` pin is an input only, and gives
+no 5 V until the board's `IN-OUT` solder pad is bridged. An unpowered encoder looks like
+this: the stream runs normally, but the count stays at exactly 0 while the shaft turns.
 
 ```bash
 cd firmware/encoder_esp32s3

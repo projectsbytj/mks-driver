@@ -14,3 +14,6 @@ dist/
 
 # PlatformIO build output
 .pio/
+
+# Raw encoder logs are large; commit the gzipped copy (.csv.gz) instead.
+traces/*.csv
