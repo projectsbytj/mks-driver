@@ -18,7 +18,7 @@ Trace: `traces/phase1_one_turn.csv.gz` (90 s at 500 Hz).
   hand can stop at a mark, so they are not a measure of the encoder's accuracy.
 - **Stream:** 45023 samples, 0 missed, `dropped=0`, `resyncs=0`.
 - **Sign:** the instructed first turn was clockwise, seen from the encoder end looking
-  toward the motor, and it counted up. *Operator confirmation of that direction pending.*
+  toward the motor, and it counted up. The operator confirmed the direction.
 
 ## Errors in the manual
 
