@@ -16,4 +16,5 @@ dist/
 .pio/
 
 # Raw encoder logs are large; commit the gzipped copy (.csv.gz) instead.
-traces/*.csv
+traces/*.encoder.csv
+traces/phase1_*.csv
