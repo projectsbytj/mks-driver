@@ -4,8 +4,9 @@ A small, synchronous Python driver for the **MKS SERVO42D** closed-loop stepper 
 CAN. Every behaviour it relies on is checked on a bench rig against an external encoder,
 because the manual contradicts itself in places.
 
-> **Status: Phase 2 of 7.** Frame encoding is tested, the external encoder rig is checked,
-> and the motor answers read requests over CAN. Nothing here can move a motor yet.
+> **Status: Phase 3 of 7.** The core commands work and are checked against the external
+> encoder at low speed. How replies behave when a move is replaced mid-way is not
+> measured yet, so move commands refuse to overlap. Homing is not implemented.
 
 ## Design
 
@@ -20,8 +21,13 @@ because the manual contradicts itself in places.
 | Path | Contents |
 |---|---|
 | `mks_driver/frame.py` | Checksum, integer packing, building and parsing frames |
+| `mks_driver/bus.py` | CAN interface, reader thread, reply queues, frame log |
+| `mks_driver/motor.py` | `Motor`: one method per command |
+| `mks_driver/units.py` | Optional conversions (counts, degrees, RPM) |
 | `bench/setup_can.sh` | Brings `can0` up for a CANable with slcan firmware (uses sudo) |
 | `bench/read_only_check.py` | Reads status and settings from the motor; cannot move it |
+| `bench/session.py`, `bench/safety.py` | Shared bench setup: limits, logging, emergency stop |
+| `bench/check_*.py` | One pass/fail check per command, against the external encoder |
 | `bench/encoder_reader.py` | Reads the external encoder through the ESP32-S3 |
 | `firmware/encoder_esp32s3/` | PlatformIO firmware for that ESP32-S3 |
 | `tests/` | Offline tests; no hardware needed |
@@ -35,6 +41,66 @@ python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 .venv/bin/pytest
 ```
+
+## Quick start
+
+```python
+from mks_driver.bus import Bus
+from mks_driver.motor import Motor, MOVE_ABS_AXIS
+
+with Bus("can0", log_path="run.can.csv") as bus:       # every frame is logged here
+    motor = Motor(bus, can_id=1)
+    start = motor.read_encoder()                       # counts, 16384 per revolution
+    motor.enable(True)
+    status = motor.move_abs(speed=60, acc=10, target=start + 4096)   # 1 = starting
+    status = motor.wait_done(MOVE_ABS_AXIS, timeout_s=10)            # 2 = complete
+```
+
+The motor must be in SR_vFOC mode with CanRSP enabled. This example has no limits or
+emergency stop; the scripts in `bench/` add both.
+
+## Motor API: `mks_driver.motor`
+
+Units are raw: position in encoder counts, speed 0-3000, acc 0-255. **A larger acc is a
+harsher ramp, and acc 0 means no ramp at all.**
+
+| Method | Command | Returns |
+|---|---|---|
+| `read_encoder()` | `0x31` | Position in counts. Positive is counterclockwise, facing the shaft end. |
+| `query_status()` | `0xF1` | 1 stopped, 2 speeding up, 3 slowing down, 4 full speed, 5 homing, 6 calibrating |
+| `read_io()` | `0x34` | IO byte; bit 0 is IN_1, the limit switch input |
+| `enable(on)` | `0xF3` | Nothing |
+| `move_abs(speed, acc, target)` | `0xF5` | Immediate status, 1 = starting |
+| `stop_move_abs(acc)` | `0xF5` | Immediate status. acc 0 stops at once. |
+| `run_speed(dir_bit, speed, acc)` | `0xF6` | Immediate status. dir_bit 1 counts up. Runs until stopped. |
+| `stop_speed(acc)` | `0xF6` | Immediate status |
+| `emergency_stop()` | `0xF7` | Nothing. The motor stays enabled. |
+| `wait_done(cmd, timeout_s)` | | Status of the next reply to `cmd`: 2 complete, 3 end limit |
+| `send_raw(cmd, payload)` | any | The first reply as a `Frame`, unchecked |
+
+Errors:
+
+- `MotorError`: the motor replied with status 0, or with an unexpected length.
+- `ReplyTimeout`: no reply arrived. After `wait_done()` the motor may still be moving.
+- `BusError`: the reader thread stopped, for example on a frame with a bad checksum.
+- `ValueError` / `OverflowError`: a value is outside the protocol's range. Nothing is sent.
+
+A move replies twice: status 1 at once, and status 2 when the motion ends. A method
+refuses to send while an earlier reply to the same command is unread, because replies
+can only be matched by command code. Read it with `wait_done()`, or discard it on purpose
+with `bus.drain(can_id, cmd)`. `emergency_stop()` is never refused.
+
+## Bench checks
+
+```bash
+./bench/setup_can.sh                         # once after plugging in the CANable (sudo)
+.venv/bin/python -m bench.check_reads        # no motion
+.venv/bin/python -m bench.check_move_abs     # moves 90 degrees and back
+```
+
+Each script prints what it measured and `PASS` or `FAIL`, and records its logs under
+`traces/`. All motion goes through `bench/safety.py`: speed up to 300, acc 1-100, and
+within 2 revolutions of the start. Any error or Ctrl+C sends an emergency stop.
 
 ## Frames: `mks_driver.frame`
 

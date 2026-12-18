@@ -1,6 +1,6 @@
 # Findings
 
-Results from the bench, each with its evidence. The motor has only been read so far, never moved.
+Results from the bench, each with its evidence. Limits so far: speed 60, acc 10, within 2 revolutions of the start.
 
 ## Encoder rig check (Phase 1)
 
@@ -68,6 +68,46 @@ latency measurement is bench question 6).
 - **`0x94` holds 4 + 2 bytes** (DLC 8), so the manual's "DLC 6" is wrong.
 - **noLimit homing current reads 400 mA** on this 42D. The manual gives 800 mA as the 42D
   default. It may have been changed on this motor before.
+
+## Core commands (Phase 3)
+
+Each command was run by a `bench/check_*.py` script at speed 60, acc 10. Every run has
+three logs in `traces/`: the driver's frame log (`.can.csv`), an independent candump
+(`.candump.log`) and the external encoder (`.encoder.csv.gz`). The driver's log and the
+candump contain the same frames in the same order in all 7 runs.
+
+| Command | Result | Trace |
+|---|---|---|
+| `0xF3` enable / disable | Acknowledged with status 1. `0x3A` reads 0 while disabled, 1 while enabled. The shaft did not move. | `check_enable_01` |
+| `0xF5` move by 4096 counts and back | Motor encoder: +4096 and -4097. External encoder: 600 counts = 4096 motor counts, each way. | `check_move_abs_01` |
+| `0xF5` stop form, acc 10 | Stopped after 0.34 rev of a 1 rev move. | `check_stop_move_01` |
+| `0xF5` stop form, acc 0 | Stopped after 0.21 rev. | `check_stop_move_02` |
+| `0xF6` speed mode, 60 | 60.44 and -60.42 RPM on the external encoder (0.7% high). | `check_speed_01` |
+| `0xF7` emergency stop | At rest within 5 degrees, including up to 10 ms (3.6 degrees) of measuring delay. | `check_estop_01` |
+
+### Reply sequences seen
+
+| Command | Replies |
+|---|---|
+| `0xF5` move | Status 1 within 1-2 ms, status 2 when the target is reached. |
+| `0xF5` stop form during a move, acc 10 | Status 1 at once, status 2 about 0.2 s later at rest. The interrupted move sends no completion of its own. |
+| `0xF5` stop form during a move, acc 0 | Status 1 after 4 ms, status 2 about 1 ms after that. |
+| `0xF6` run | Status 1 only. |
+| `0xF6` stop, acc 10 | Status 1 at once, status 2 about 0.37 s later at rest. |
+| `0xF7` during a speed run | Status 1 on `0xF7`. No further `0xF6` reply. |
+
+### Other observations
+
+- **Direction (first evidence for question 1):** positive motor counts turn the shaft
+  counterclockwise, seen facing the motor's shaft end. The external encoder counts the
+  other way: it is positive clockwise from that same view.
+- **`0xF6` direction bit:** 0 makes the motor's encoder count down, 1 makes it count up.
+  The manual calls 0 "CCW", which contradicts its own `0x31` examples, where CCW counts up.
+- **After `0xF7`** the motor stays enabled (`0x3A` = 1), reports status 1, and accepts the
+  next move with no further step.
+- **Ramps look faster than the manual's formula.** A 4096-count move at speed 60, acc 10
+  completed in 0.52 s. The formula in section 6.1 gives about 0.86 s. Not yet
+  investigated; this is bench question 5.
 
 ## Errors in the manual
 
