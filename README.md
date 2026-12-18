@@ -4,8 +4,8 @@ A small, synchronous Python driver for the **MKS SERVO42D** closed-loop stepper 
 CAN. Every behaviour it relies on is checked on a bench rig against an external encoder,
 because the manual contradicts itself in places.
 
-> **Status: Phase 1 of 7.** Frame encoding is tested offline, and the external encoder rig
-> is checked by hand on real hardware. Nothing here can command a motor yet.
+> **Status: Phase 2 of 7.** Frame encoding is tested, the external encoder rig is checked,
+> and the motor answers read requests over CAN. Nothing here can move a motor yet.
 
 ## Design
 
@@ -20,6 +20,8 @@ because the manual contradicts itself in places.
 | Path | Contents |
 |---|---|
 | `mks_driver/frame.py` | Checksum, integer packing, building and parsing frames |
+| `bench/setup_can.sh` | Brings `can0` up for a CANable with slcan firmware (uses sudo) |
+| `bench/read_only_check.py` | Reads status and settings from the motor; cannot move it |
 | `bench/encoder_reader.py` | Reads the external encoder through the ESP32-S3 |
 | `firmware/encoder_esp32s3/` | PlatformIO firmware for that ESP32-S3 |
 | `tests/` | Offline tests; no hardware needed |
@@ -90,6 +92,9 @@ cd firmware/encoder_esp32s3
 cd ../..
 .venv/bin/python -m bench.encoder_reader --port /dev/ttyACM0 --seconds 5 --zero
 ```
+
+The port number can change when devices are replugged, and a CANable with slcan firmware
+is also a `/dev/ttyACM*` device. Check which is which with `udevadm info /dev/ttyACM0`.
 
 In a script:
 
