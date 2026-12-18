@@ -24,7 +24,8 @@ For a trajectory server that streams `0xF5` targets:
    up with the latest target, 10 to 27 times in a 4 s stream. In the driver,
    `move_abs(..., replace=True)` discards these, and raises if one of them is a failure.
 4. **Stream at 50-200 Hz per motor, no faster.** Tracking stops improving at 100 Hz, and
-   at 400 Hz and above the move after the stream went to the wrong place in 5 of 6 tries.
+   at 400 Hz and above the move after the stream went to the wrong place in 5 of 6 tries
+   (0 of 5 at 100-200 Hz).
 5. **End a trajectory like this:** send the final target, wait for status 2, wait until
    the motor is at rest, then read `0x31` and compare it with the target. Do not send a
    new, unrelated move while the motor is still finishing the stream.
@@ -170,7 +171,7 @@ than about 100 counts short on the return leg:
 | Stream rate | Ended in the wrong place | Traces |
 |---|---|---|
 | 400, 500 and 2000 Hz | 5 of 6 | `q7_command_rate_01`, `q7c_stream_then_move_01`, `q7e_stream_variants_01` |
-| 100 and 200 Hz | 0 of 6 | `q7_command_rate_01`, `q7c_stream_then_move_01` |
+| 100 and 200 Hz | 0 of 5 | `q7_command_rate_01`, `q7c_stream_then_move_01` |
 
 What did **not** trigger it:
 
@@ -182,7 +183,7 @@ What did **not** trigger it:
 - A fast stream with a fixed speed of 50, or without a reversal (6 of 6 ok, but in the
   fixed-speed runs the motor had already arrived).
 
-The cause is not known. Six cases per group is little; "200 Hz is safe" is not proven.
+The cause is not known. Five or six cases per group is little; "200 Hz is safe" is not proven.
 This is why the recommendation above says to verify the position after every trajectory.
 The 1000 Hz trial in the table started from such a wrong place, so its tracking figures
 are meaningless.
