@@ -1,6 +1,202 @@
 # Findings
 
-Results from the bench, each with its evidence. Limits so far: speed 60, acc 10, within 2 revolutions of the start.
+Results from the bench, each with its evidence. All tests ran at speed 150 or less, acc 1-100, within 2 revolutions of the start.
+Motor firmware V1.0.6, 16 subdivisions, SR_vFOC, 2000 mA.
+
+## Read this first: two things the manual does not tell you
+
+1. **Status 2 ("complete") does not prove the motor is at its target.** After fast
+   streaming, the motor several times ran about 200 degrees the wrong way and then
+   reported status 2 there (question 7). Always check the position with `0x31`.
+2. **There are no abort frames.** A move that is replaced never reports anything. Only the
+   last command completes (question 2).
+
+## Recommended reply handling for streaming trajectories
+
+For a trajectory server that streams `0xF5` targets:
+
+1. **Keep CanRSP at its default** (respond on, active on). Turning respond off saves one
+   3-byte frame per command and loses the only failure signal a command has.
+2. **Read the status 1 of every command** before sending the next one to that motor. It
+   arrives in about 1 ms (worst seen: 6 ms). No status 1 within, say, 20 ms means the
+   motor or the bus is gone: stop.
+3. **Ignore status 2 while streaming.** The motor sends one whenever it briefly catches
+   up with the latest target, 10 to 27 times in a 4 s stream. In the driver,
+   `move_abs(..., replace=True)` discards these, and raises if one of them is a failure.
+4. **Stream at 50-200 Hz per motor, no faster.** Tracking stops improving at 100 Hz, and
+   at 400 Hz and above the move after the stream went to the wrong place in 5 of 6 tries.
+5. **End a trajectory like this:** send the final target, wait for status 2, wait until
+   the motor is at rest, then read `0x31` and compare it with the target. Do not send a
+   new, unrelated move while the motor is still finishing the stream.
+6. **Take position feedback from `0x31`**, never from the commanded value. It replies in
+   every CanRSP mode and agrees with the external encoder to 0.75 degrees.
+
+Bus time on this setup (CANable with slcan firmware over USB): one request and its reply
+take 1.0 ms (median). Per motor and tick, a move with its status 1 plus an encoder read
+with its reply is about 2 ms if done one after the other, so 6 motors need about 12 ms:
+roughly 80 Hz. Sending all six moves first and collecting replies afterwards should be
+faster, and was not tested here.
+
+## Bench questions 1-8 (Phase 4)
+
+### 1. Which direction is positive?
+
+**Positive counts turn the shaft counterclockwise, seen facing the motor's shaft end.**
+A move of +4096 counts turned the external encoder by -600 counts (-4096 in motor units),
+and that encoder was confirmed by hand to count up clockwise from the same view. This
+agrees with the manual's `0x31` examples and contradicts the sentence above them.
+Trace: `check_move_abs_01`.
+
+In speed mode (`0xF6`), direction bit 1 counts up and 0 counts down (`check_speed_01`).
+
+### 2. What happens when a move is replaced mid-way?
+
+**Nothing is sent for the replaced move.** Every `0xF5` command is answered with status 1
+after 1-2 ms. One status 2 follows, when the motor comes to rest at the last target.
+
+| Case (`q2_retarget_01`) | Replies | Ends at |
+|---|---|---|
+| New target farther on | 1, 1, then 2 | New target |
+| New target behind (reversal) | 1, 1, then 2 | New target, 4 counts off |
+| Same target, lower speed | 1, 1, then 2 | Target |
+| Five new targets 20 ms apart | 1 x 6, then 2 | Last target, 3 counts off |
+| The identical command again | 1, 1, then 2 | Target |
+
+- **At the moment of completion** (`q2_race_01`, second command swept from 40 ms before to
+  40 ms after, in 4 ms steps): either the first move's status 2 arrived before the second
+  command was sent, or it never came. It was never seen after the second command's
+  status 1. A window under 1 ms where it could cross on the wire cannot be excluded.
+- **A move with no distance to cover** still answers 1 and then 2, 0.2 to 15 ms apart
+  (`q2_zero_move_01`).
+- The stop form behaves the same way: see the Phase 3 table.
+
+### 3. With CanRSP off, do reads still reply?
+
+**Yes. Only replies to motion commands stop.** Trace: `q3_canrsp_01`.
+
+| respond / active | `0x31` `0x32` `0x34` `0x39` `0x3E` `0xF1` | `0xF3` enable | `0x8C` and setting reads | `0xF5` move | Motor moved |
+|---|---|---|---|---|---|
+| 1 / 1 (default) | reply | reply | reply | 1, then 2 | yes |
+| 0 / 1 | reply | reply | reply | none | yes |
+| 1 / 0 | reply | reply | reply | 1 only | yes |
+| 0 / 0 | reply | reply | reply | none | yes |
+
+Not tested in these modes: `0xF6`, `0xF7` and homing. The setting was restored to 1 / 1
+and read back. Whether it survives a power cycle was not tested.
+
+### 4. Speed parameter against real speed
+
+**The real speed is 0.4% to 1.8% above the parameter**, measured with the external
+encoder over 0.2 s of steady running. Trace: `q45_speed_ramps_01`.
+
+| Speed parameter | 30 | 60 | 90 | 100 | 120 | 150 |
+|---|---|---|---|---|---|---|
+| Measured RPM | 30.55 | 60.95 | 91.09 | 100.4-101.4 | 121.20 | 150.82 |
+
+**Not tested above 150.** With acc 100 or less, the ramp to 200-300 RPM does not fit in
+the bench limit of 2 revolutions either side of the start.
+
+### 5. Does acc follow the manual's formula?
+
+**The slope does, within about 2%. The start and the end of the ramp do not.**
+
+The manual: the speed changes by 1 RPM every (256 - acc) x 50 us.
+
+| acc | Manual, RPM/s | Measured up | Measured down |
+|---|---|---|---|
+| 1 | 78.4 | 78.7 | 79.4 |
+| 10 | 81.3 | 80.9 | 82.0 |
+| 25 | 86.6 | 87.0 | 87.3 |
+| 50 | 97.1 | 96.8 | 97.9 |
+| 100 | 128.2 | 121-131 | 129-131 |
+
+What the manual leaves out:
+
+- **The motor jumps to about 20-30 RPM within about 25 ms**, and only then ramps. When
+  stopping, it ramps down to about 30 RPM and then drops to zero. A commanded speed of 30
+  was reached in 0.06 s at any acc.
+- So the time to reach speed S is about (S - 25) / slope, not S / slope, and moves below
+  about 30 RPM have no ramp at all.
+- Across the whole allowed range, acc changes the slope by less than a factor of two.
+
+### 6. How long does a reply take?
+
+**About 1 ms.** 500 requests each, back to back. Trace: `q6_latency_01`.
+
+| Command | Min | Median | 99% | Max |
+|---|---|---|---|---|
+| `0x31` (8-byte reply) | 0.69 ms | 0.96 ms | 1.63 ms | 3.94 ms |
+| `0xF1` (3-byte reply) | 0.56 ms | 0.96 ms | 2.93 ms | 4.23 ms |
+
+Measured in the driver, from before the send to after the receive, so it includes the
+USB and slcan path both ways. About 950 request-reply pairs per second, one at a time.
+
+### 7. Maximum useful command rate
+
+**Useful up to about 100-200 Hz. Unsafe from 400 Hz.** A smooth path (one revolution out
+and back in 4 s, peak 47 RPM) was streamed as `0xF5` commands carrying the path's speed
+plus 2, acc 100. Trace: `q7_command_rate_01`.
+
+| Rate | Sent | Status 1 received | Position error, RMS / max |
+|---|---|---|---|
+| 10 Hz | 41 | 41 | 24.4 / 39.2 deg |
+| 20 Hz | 81 | 81 | 22.1 / 37.6 deg |
+| 50 Hz | 201 | 201 | 14.2 / 28.6 deg |
+| 100 Hz | 401 | 401 | 9.5 / 24.6 deg |
+| 200 Hz | 801 | 801 | 9.3 / 23.8 deg |
+| 500 Hz | 2001 | 2001 | 9.9 / 24.5 deg |
+| 1000 Hz, replies not awaited | 4001 | 4001 | not valid, see below |
+| 2000 Hz, replies not awaited | 8001 | **3845** | 14.8 / 31.7 deg |
+
+- **Rate limit of the bus:** at 2000 Hz more than half the commands were never
+  acknowledged, and no error was reported anywhere. 1000 Hz was fully acknowledged.
+- **Tracking stops improving at 100 Hz.** The remaining error is mostly a delay of about
+  35 ms (6 deg RMS is left after removing it). It comes from how the motor follows, not
+  from the rate. Tuning the speed and acc sent with each command was not explored.
+- **Late ticks:** at 500 Hz, 123 of 2001 commands started more than 1 ms late, because
+  waiting for each status 1 takes 1-6 ms. At 200 Hz none were late.
+
+#### The wrong-place move
+
+After a fast stream, an ordinary move sent 0.2 s after the last streamed command, while
+the motor was still creeping toward the stream's final target, **ran 8600 to 10900 counts
+(190 to 240 degrees) in the opposite direction, stopped, and reported status 2.** The
+command on the bus was correct (checked in the independent candump). Both encoders agree
+on where the motor went. A following move from rest then went to the right place.
+
+Counting every case in which the follow-up move was sent while the motor was still more
+than about 100 counts short on the return leg:
+
+| Stream rate | Ended in the wrong place | Traces |
+|---|---|---|
+| 400, 500 and 2000 Hz | 5 of 6 | `q7_command_rate_01`, `q7c_stream_then_move_01`, `q7e_stream_variants_01` |
+| 100 and 200 Hz | 0 of 6 | `q7_command_rate_01`, `q7c_stream_then_move_01` |
+
+What did **not** trigger it:
+
+- Sending the follow-up move after the motor had completed and come to rest (3 of 3 ok).
+- A single replaced move at any speed tested, including speed 3 then 30 (12 of 12 ok,
+  `q7b_wrong_move_01`).
+- Bursts of up to 200 commands 1.2 to 5 ms apart with a fixed speed (26 of 26 ok,
+  `q7d_burst_gap_01`).
+- A fast stream with a fixed speed of 50, or without a reversal (6 of 6 ok, but in the
+  fixed-speed runs the motor had already arrived).
+
+The cause is not known. Six cases per group is little; "200 Hz is safe" is not proven.
+This is why the recommendation above says to verify the position after every trajectory.
+The 1000 Hz trial in the table started from such a wrong place, so its tracking figures
+are meaningless.
+
+### 8. Does the motor's encoder match the external one?
+
+**Yes, within 0.75 degrees, with no drift.** 40 moves to random targets within 1.5
+revolutions, compared at rest. Trace: `q8_encoder_agreement_01`.
+
+- Motor encoder against its target: 7 counts (0.15 deg) at most.
+- Motor encoder against external encoder: mean -0.28 deg, standard deviation 0.27,
+  range -0.74 to +0.13. Back at the start after 40 moves: 0.00.
+- The external encoder resolves 0.15 deg. The difference varies with position, which
+  would fit a slightly off-centre coupler; that was not checked.
 
 ## Encoder rig check (Phase 1)
 
@@ -106,8 +302,8 @@ candump contain the same frames in the same order in all 7 runs.
 - **After `0xF7`** the motor stays enabled (`0x3A` = 1), reports status 1, and accepts the
   next move with no further step.
 - **Ramps look faster than the manual's formula.** A 4096-count move at speed 60, acc 10
-  completed in 0.52 s. The formula in section 6.1 gives about 0.86 s. Not yet
-  investigated; this is bench question 5.
+  completed in 0.52 s. The formula in section 6.1 gives about 0.86 s. Explained in
+  question 5: the motor jumps to about 25 RPM before it ramps.
 
 ## Errors in the manual
 
@@ -123,11 +319,13 @@ Checked against the manual's own checksum rule; see `MANUAL_MISPRINTS` in
 | 5.1, read IO status `0x34` | checksum `3B` | `35` |
 | 6.7, relative move `01 F4 02 58 02 FF C0 00 09` | checksum `09` | `10` |
 
-### Inconsistent in the text, to be settled on the bench
+### Inconsistent in the text
 
 | Section | Problem |
 |---|---|
-| 5.1, `0x31` and `0x35` | The text says a clockwise turn adds 0x4000. The worked examples right below it say a counterclockwise turn does, which agrees with `0x30` and with the sign of `0x32`. |
+| 5.1, `0x31` and `0x35` | The text says a clockwise turn adds 0x4000. The worked examples right below it say a counterclockwise turn does. Measured: counterclockwise adds (question 1). |
+| 6.4, `0xF6` direction | "dir 0/1 (CCW/CW)". Measured: 0 counts down, 1 counts up, so 0 is clockwise by the `0x31` convention. |
+| 6.1, acceleration | Describes a ramp from 0. Measured: a jump to about 25 RPM, then the ramp (question 5). |
 | 5.5, `0x9A` command | DLC is given as 5, but the fields add up to 6. |
 | 7.4, speed mode example | `01 F6 01 40 02 3A` is described as 600 RPM. 0x140 is 320, as section 6.4 says for the same frame. |
 | 5.2, `0x8C` example | `FA 01 FD ...` is a frame of the RS485 version, not a CAN frame. |

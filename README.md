@@ -4,9 +4,11 @@ A small, synchronous Python driver for the **MKS SERVO42D** closed-loop stepper 
 CAN. Every behaviour it relies on is checked on a bench rig against an external encoder,
 because the manual contradicts itself in places.
 
-> **Status: Phase 3 of 7.** The core commands work and are checked against the external
-> encoder at low speed. How replies behave when a move is replaced mid-way is not
-> measured yet, so move commands refuse to overlap. Homing is not implemented.
+> **Status: Phase 4 of 7.** The core commands work and the motor's reply behaviour is
+> measured (see `FINDINGS.md`). Homing is not implemented yet.
+>
+> **Read the top of `FINDINGS.md` before relying on this motor:** its "complete" status
+> does not prove it reached the target.
 
 ## Design
 
@@ -28,6 +30,7 @@ because the manual contradicts itself in places.
 | `bench/read_only_check.py` | Reads status and settings from the motor; cannot move it |
 | `bench/session.py`, `bench/safety.py` | Shared bench setup: limits, logging, emergency stop |
 | `bench/check_*.py` | One pass/fail check per command, against the external encoder |
+| `bench/q*.py` | One experiment per bench question; results are in `FINDINGS.md` |
 | `bench/encoder_reader.py` | Reads the external encoder through the ESP32-S3 |
 | `firmware/encoder_esp32s3/` | PlatformIO firmware for that ESP32-S3 |
 | `tests/` | Offline tests; no hardware needed |
@@ -62,7 +65,8 @@ emergency stop; the scripts in `bench/` add both.
 ## Motor API: `mks_driver.motor`
 
 Units are raw: position in encoder counts, speed 0-3000, acc 0-255. **A larger acc is a
-harsher ramp, and acc 0 means no ramp at all.**
+harsher ramp, and acc 0 means no ramp at all.** Even with a ramp, the motor jumps to
+about 25 RPM first.
 
 | Method | Command | Returns |
 |---|---|---|
@@ -70,9 +74,9 @@ harsher ramp, and acc 0 means no ramp at all.**
 | `query_status()` | `0xF1` | 1 stopped, 2 speeding up, 3 slowing down, 4 full speed, 5 homing, 6 calibrating |
 | `read_io()` | `0x34` | IO byte; bit 0 is IN_1, the limit switch input |
 | `enable(on)` | `0xF3` | Nothing |
-| `move_abs(speed, acc, target)` | `0xF5` | Immediate status, 1 = starting |
+| `move_abs(speed, acc, target, replace=False)` | `0xF5` | Immediate status, 1 = starting |
 | `stop_move_abs(acc)` | `0xF5` | Immediate status. acc 0 stops at once. |
-| `run_speed(dir_bit, speed, acc)` | `0xF6` | Immediate status. dir_bit 1 counts up. Runs until stopped. |
+| `run_speed(dir_bit, speed, acc, replace=False)` | `0xF6` | Immediate status. dir_bit 1 counts up. Runs until stopped. |
 | `stop_speed(acc)` | `0xF6` | Immediate status |
 | `emergency_stop()` | `0xF7` | Nothing. The motor stays enabled. |
 | `wait_done(cmd, timeout_s)` | | Status of the next reply to `cmd`: 2 complete, 3 end limit |
@@ -85,10 +89,22 @@ Errors:
 - `BusError`: the reader thread stopped, for example on a frame with a bad checksum.
 - `ValueError` / `OverflowError`: a value is outside the protocol's range. Nothing is sent.
 
-A move replies twice: status 1 at once, and status 2 when the motion ends. A method
-refuses to send while an earlier reply to the same command is unread, because replies
-can only be matched by command code. Read it with `wait_done()`, or discard it on purpose
-with `bus.drain(can_id, cmd)`. `emergency_stop()` is never refused.
+A move replies twice: status 1 at once, and status 2 when the motion ends. By default a
+move refuses to send while an earlier reply to the same command is unread, because
+replies can only be matched by command code. `emergency_stop()` is never refused.
+
+To replace a running move, or to stream targets, pass `replace=True`:
+
+```python
+for target in targets:                                   # 50-200 Hz, no faster
+    motor.move_abs(speed, acc, target, replace=True)     # returns after status 1
+motor.wait_done(MOVE_ABS_AXIS, timeout_s=5)              # status 2 of the last one
+assert abs(motor.read_encoder() - targets[-1]) < 20      # status 2 alone is not proof
+```
+
+`replace=True` first discards unread completions of earlier moves (the motor sends one
+whenever it briefly catches up), and raises if one of them reports a failure. The stop
+methods always work this way.
 
 ## Bench checks
 

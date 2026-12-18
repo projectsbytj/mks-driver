@@ -46,10 +46,10 @@ class Session:
 
     # ---------------- Checked motion ----------------
 
-    def move_abs(self, speed: int, acc: int, target: int) -> int:
+    def move_abs(self, speed: int, acc: int, target: int, *, replace: bool = False) -> int:
         safety.check_speed_acc(speed, acc)
         safety.check_target(self.start, target)
-        return self.motor.move_abs(speed, acc, target)
+        return self.motor.move_abs(speed, acc, target, replace=replace)
 
     def send_move_abs(self, speed: int, acc: int, target: int) -> int:
         """Send a checked 0xF5 move WITHOUT reading any reply. Return the TX time.
