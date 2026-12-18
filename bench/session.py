@@ -1,0 +1,178 @@
+"""Shared setup for bench scripts: logging, limits and the emergency stop.
+
+    with bench_session("move_abs") as s:
+        s.move_abs(speed=60, acc=10, target=s.start + 4096)
+
+A session
+* refuses to start while another known motor program is running,
+* records three logs under traces/<name>_NN: the driver's frame log (.can.csv),
+  an independent candump (.candump.log) and the external encoder (.encoder.csv),
+* reads the start position, which the +/-2 revolution window is measured from,
+* sends emergency stop (0xF7) if the script fails or Ctrl+C is pressed.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import subprocess
+import time
+from pathlib import Path
+
+from serial.tools import list_ports
+
+from bench import safety
+from bench.encoder_reader import COUNTS_PER_REV as EXT_COUNTS_PER_REV
+from bench.encoder_reader import EncoderReader
+from mks_driver import motor as mks
+from mks_driver.bus import Bus
+from mks_driver.units import COUNTS_PER_REV
+
+CAN_ID = 1
+ESP32_USB_ID = (0x1A86, 0x55D3)  # the ESP32 board's USB-to-UART bridge
+OTHER_CONTROLLERS = ("rb_diag", "trajectory_server", "mks-servo-simulator", "move_group")
+TRACES = Path("traces")  # relative on purpose: logs must not contain home paths
+
+
+class Session:
+    """What a bench script works with. Motion goes through the checked methods."""
+
+    def __init__(self, motor: mks.Motor, encoder: EncoderReader, stem: Path):
+        self.motor = motor
+        self.encoder = encoder
+        self.stem = stem
+        self.start = motor.read_encoder()
+
+    # ---------------- Checked motion ----------------
+
+    def move_abs(self, speed: int, acc: int, target: int) -> int:
+        safety.check_speed_acc(speed, acc)
+        safety.check_target(self.start, target)
+        return self.motor.move_abs(speed, acc, target)
+
+    def stop_move_abs(self, acc: int) -> int:
+        safety.check_stop_acc(acc)
+        return self.motor.stop_move_abs(acc)
+
+    def run_speed_timed(self, dir_bit: int, speed: int, acc: int, seconds: float, stop_acc: int) -> None:
+        """Run in speed mode for a limited time, then stop and wait for the stop.
+
+        While running, the motor's encoder is polled. If it leaves the +/-2
+        revolution window, LimitError is raised, and the session's emergency
+        stop follows.
+        """
+        safety.check_speed_acc(speed, acc)
+        safety.check_run_time(seconds)
+        safety.check_stop_acc(stop_acc)
+        self.motor.run_speed(dir_bit, speed, acc)
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            position = self.motor.read_encoder()
+            if not safety.inside_window(self.start, position):
+                raise safety.LimitError(f"left the window at {position} counts")
+            time.sleep(0.01)
+        status = self.motor.stop_speed(stop_acc)
+        if status == mks.STATUS_STARTING:
+            self.motor.wait_done(mks.SPEED_MODE, timeout_s=5.0)
+
+    # ---------------- Measuring ----------------
+
+    def positions(self) -> tuple[int, int]:
+        """Return (motor encoder counts, external encoder counts), read together."""
+        return self.motor.read_encoder(), self.encoder.latest().count
+
+    def wait_still(self, timeout_s: float = 3.0) -> None:
+        """Wait until the external encoder has not moved for 0.3 s."""
+        end = time.monotonic() + timeout_s
+        last, since = self.encoder.latest().count, time.monotonic()
+        while time.monotonic() - since < 0.3:
+            if time.monotonic() > end:
+                raise TimeoutError("the shaft did not come to rest")
+            time.sleep(0.02)
+            now = self.encoder.latest().count
+            if now != last:
+                last, since = now, time.monotonic()
+
+
+def ext_to_motor_counts(ext_counts: int) -> float:
+    """Convert external encoder counts (2400/rev) to motor counts (16384/rev)."""
+    return ext_counts * COUNTS_PER_REV / EXT_COUNTS_PER_REV
+
+
+def find_esp32_port() -> str:
+    """Find the ESP32 by USB ID, because /dev/ttyACM numbers change on replugging."""
+    ports = [p.device for p in list_ports.comports() if (p.vid, p.pid) == ESP32_USB_ID]
+    if len(ports) != 1:
+        raise RuntimeError(f"expected one ESP32 encoder board, found {len(ports)}")
+    return ports[0]
+
+
+def _own_ancestors() -> set[str]:
+    """Return the PIDs of this process and its parents, up to PID 1."""
+    pids, pid = set(), str(os.getpid())
+    while pid not in ("0", "1"):
+        pids.add(pid)
+        # Field 4 of /proc/<pid>/stat is the parent, after "pid (name) state".
+        pid = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1]
+    return pids
+
+
+def refuse_if_other_controller_runs() -> None:
+    """Only one program may command the motor."""
+    # The shell that started this script can mention these names in its own
+    # command line (e.g. "grep rb_diag; python -m bench..."), so skip our parents.
+    skip = _own_ancestors()
+    for proc in Path("/proc").glob("[0-9]*/cmdline"):
+        if proc.parent.name in skip:
+            continue
+        try:
+            cmdline = proc.read_bytes().replace(b"\0", b" ").decode(errors="replace")
+        except OSError:
+            continue  # the process ended while we were looking
+        for name in OTHER_CONTROLLERS:
+            if name in cmdline:
+                raise RuntimeError(
+                    f"another motor program is running: {name} (pid {proc.parent.name})"
+                )
+
+
+def _free_stem(name: str) -> Path:
+    """Return traces/<name>_NN for the first NN with no existing files."""
+    for number in range(1, 100):
+        stem = TRACES / f"{name}_{number:02d}"
+        if not list(TRACES.glob(f"{stem.name}.*")):
+            return stem
+    raise RuntimeError(f"too many runs named {name}")
+
+
+@contextlib.contextmanager
+def bench_session(name: str):
+    refuse_if_other_controller_runs()
+    stem = _free_stem(name)
+    with contextlib.ExitStack() as stack:
+        # Independent backup of the driver's own log, as raw as it gets.
+        dump_file = stack.enter_context(open(f"{stem}.candump.log", "x"))
+        candump = subprocess.Popen(["candump", "-L", "can0"], stdout=dump_file)
+        stack.callback(candump.wait)
+        stack.callback(candump.terminate)
+        time.sleep(0.2)  # let candump open the interface before the first frame
+
+        bus = stack.enter_context(Bus("can0", log_path=f"{stem}.can.csv"))
+        motor = mks.Motor(bus, CAN_ID)
+        encoder = stack.enter_context(
+            EncoderReader(find_esp32_port(), csv_path=f"{stem}.encoder.csv")
+        )
+        session = Session(motor, encoder, stem)
+        print(f"logging to {stem}.*   start position {session.start} counts")
+        try:
+            yield session
+        except BaseException as error:
+            # Covers Ctrl+C too. The original error is re-raised either way.
+            try:
+                motor.emergency_stop()
+                error.add_note("emergency stop (0xF7) was sent and acknowledged")
+            except BaseException as stop_error:
+                error.add_note(f"EMERGENCY STOP FAILED: {stop_error!r}")
+            raise
+        finally:
+            time.sleep(0.3)  # catch late frames and the last encoder samples

@@ -7,7 +7,7 @@ name = "mks-driver"
 version = "0.1.0.dev0"
 description = "Minimal, bench-verified CAN driver for the MKS SERVO42D closed-loop stepper"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = ["python-can>=4.6"]
 
 [project.optional-dependencies]
