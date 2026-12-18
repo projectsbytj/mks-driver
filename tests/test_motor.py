@@ -155,6 +155,78 @@ def test_target_must_fit_24_bits(rig):
     assert fake.sent == []
 
 
+# ---------------- Replacing a running move (recorded) ----------------
+
+
+def load_can_csv(name):
+    """Return [(tx data, [rx data until the next TX])] from a driver frame log."""
+    exchanges = []
+    for line in (TRACE.parent / name).read_text().splitlines()[1:]:
+        _, direction, _, data = line.split(",")
+        if direction == "TX":
+            exchanges.append((bytes.fromhex(data), []))
+        else:
+            exchanges[-1][1].append(bytes.fromhex(data))
+    return exchanges
+
+
+def test_recorded_burst_of_replaced_moves(rig):
+    """Replay the "burst" case of q2_retarget: six moves, one completion."""
+    motor, fake, _ = rig
+    exchanges = load_can_csv("q2_retarget_01.can.csv")
+    start = next(i for i, (tx, _) in enumerate(exchanges) if tx.hex() == "f5003c0a0041900d") - 1
+    burst = exchanges[start : start + 6]
+    assert [len(rx) for _, rx in burst] == [1, 1, 1, 1, 1, 2]  # as recorded
+    for tx, rx in burst:
+        fake.replies[tx] = rx
+        speed, acc = frame.unpack_uint(tx[1:3], 2), tx[3]
+        assert motor.move_abs(speed, acc, frame.unpack_int24(tx[4:7]), replace=True) == 1
+    assert motor.wait_done(0xF5, 0.2) == 2
+    assert motor.bus.pending(1, 0xF5) == 0
+
+
+def test_recorded_stop_during_a_move(rig):
+    """Replay check_stop_move_01: move, stop with a ramp, one completion."""
+    motor, fake, _ = rig
+    exchanges = [e for e in load_can_csv("check_stop_move_01.can.csv") if e[0][0] == 0xF5]
+    (move_tx, move_rx), (stop_tx, stop_rx) = exchanges[:2]
+    fake.replies.update({move_tx: move_rx, stop_tx: stop_rx})
+    assert motor.move_abs(60, 10, 16383) == 1
+    assert motor.stop_move_abs(10) == 1
+    assert motor.wait_done(0xF5, 0.2) == 2
+
+
+def test_replace_takes_the_unread_completion_of_a_finished_move(rig):
+    """As recorded in q2_zero_move: each move answers 1 then 2."""
+    motor, fake, _ = rig
+    request = frame.build_frame(1, 0xF5, bytes.fromhex("00 3C 0A 00 04 00"))
+    fake.replies[request] = [reply(0xF5, 1), reply(0xF5, 2)]
+    assert motor.move_abs(60, 10, 1024) == 1
+    time.sleep(0.1)  # the completion is now unread
+    with pytest.raises(MotorError, match="unread"):
+        motor.move_abs(60, 10, 1024)
+    assert motor.move_abs(60, 10, 1024, replace=True) == 1
+    assert motor.wait_done(0xF5, 0.2) == 2
+
+
+def test_synthetic_completion_crossing_the_new_command(rig):
+    """Not seen on the motor: the old move's 2 arrives just ahead of the new 1."""
+    motor, fake, _ = rig
+    request = frame.build_frame(1, 0xF5, bytes.fromhex("00 3C 0A 00 04 00"))
+    fake.replies[request] = [reply(0xF5, 2), reply(0xF5, 1), reply(0xF5, 2)]
+    assert motor.move_abs(60, 10, 1024, replace=True) == 1
+    assert motor.wait_done(0xF5, 0.2) == 2
+
+
+def test_synthetic_failed_earlier_move_blocks_replace(rig):
+    motor, fake, _ = rig
+    fake.inject(reply(0xF5, 0))
+    time.sleep(0.1)
+    with pytest.raises(MotorError):
+        motor.move_abs(60, 10, 1024, replace=True)
+    assert fake.sent == []
+
+
 # ---------------- Loud errors (synthetic replies) ----------------
 
 

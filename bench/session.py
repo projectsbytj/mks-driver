@@ -24,6 +24,7 @@ from serial.tools import list_ports
 from bench import safety
 from bench.encoder_reader import COUNTS_PER_REV as EXT_COUNTS_PER_REV
 from bench.encoder_reader import EncoderReader
+from mks_driver import frame
 from mks_driver import motor as mks
 from mks_driver.bus import Bus
 from mks_driver.units import COUNTS_PER_REV
@@ -49,6 +50,17 @@ class Session:
         safety.check_speed_acc(speed, acc)
         safety.check_target(self.start, target)
         return self.motor.move_abs(speed, acc, target)
+
+    def send_move_abs(self, speed: int, acc: int, target: int) -> int:
+        """Send a checked 0xF5 move WITHOUT reading any reply. Return the TX time.
+
+        For experiments on reply ordering, where the driver's own reply handling
+        would get in the way. Read the replies from the frame log afterwards.
+        """
+        safety.check_speed_acc(speed, acc)
+        safety.check_target(self.start, target)
+        payload = frame.pack_uint(speed, 2) + bytes([acc]) + frame.pack_int24(target)
+        return self.motor.bus.send(self.motor.can_id, mks.MOVE_ABS_AXIS, payload)
 
     def stop_move_abs(self, acc: int) -> int:
         safety.check_stop_acc(acc)
