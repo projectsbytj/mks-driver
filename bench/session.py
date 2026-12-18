@@ -54,26 +54,49 @@ class Session:
         safety.check_stop_acc(acc)
         return self.motor.stop_move_abs(acc)
 
-    def run_speed_timed(self, dir_bit: int, speed: int, acc: int, seconds: float, stop_acc: int) -> None:
-        """Run in speed mode for a limited time, then stop and wait for the stop.
+    def run_speed_timed(
+        self,
+        dir_bit: int,
+        speed: int,
+        acc: int,
+        seconds: float,
+        stop_acc: int | None,
+    ) -> tuple[list[tuple[int, int]], list[int]]:
+        """Run in speed mode for a limited time, then stop.
 
-        While running, the motor's encoder is polled. If it leaves the +/-2
-        revolution window, LimitError is raised, and the session's emergency
-        stop follows.
+        Args:
+            stop_acc: ramp for the 0xF6 stop (0 = immediate). None ends the run
+                with emergency stop (0xF7) instead.
+
+        While running, the motor's encoder is polled about every 10 ms. If it
+        leaves the +/-2 revolution window, LimitError is raised, and the
+        session's emergency stop follows.
+
+        Returns (samples, stop_statuses): samples are (esp_us, external count)
+        pairs taken while running; stop_statuses are the status bytes of the
+        replies to the stop, in the order received.
         """
         safety.check_speed_acc(speed, acc)
         safety.check_run_time(seconds)
-        safety.check_stop_acc(stop_acc)
+        if stop_acc is not None:
+            safety.check_stop_acc(stop_acc)
         self.motor.run_speed(dir_bit, speed, acc)
+        samples = []
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             position = self.motor.read_encoder()
             if not safety.inside_window(self.start, position):
                 raise safety.LimitError(f"left the window at {position} counts")
+            sample = self.encoder.latest()
+            samples.append((sample.esp_us, sample.count))
             time.sleep(0.01)
-        status = self.motor.stop_speed(stop_acc)
-        if status == mks.STATUS_STARTING:
-            self.motor.wait_done(mks.SPEED_MODE, timeout_s=5.0)
+        if stop_acc is None:
+            self.motor.emergency_stop()
+            return samples, []
+        statuses = [self.motor.stop_speed(stop_acc)]
+        if statuses[0] == mks.STATUS_STARTING:
+            statuses.append(self.motor.wait_done(mks.SPEED_MODE, timeout_s=5.0))
+        return samples, statuses
 
     # ---------------- Measuring ----------------
 
@@ -92,6 +115,17 @@ class Session:
             now = self.encoder.latest().count
             if now != last:
                 last, since = now, time.monotonic()
+
+    def late_replies(self, cmd: int, seconds: float) -> list[int]:
+        """Collect the status bytes of any further replies to `cmd` for a while."""
+        time.sleep(seconds)
+        return [f.payload[0] for f in self.motor.bus.drain(self.motor.can_id, cmd)]
+
+    def return_to_start(self, speed: int = 60, acc: int = 10) -> None:
+        """Move back to the start position and wait until the move is complete."""
+        self.move_abs(speed, acc, self.start)
+        self.motor.wait_done(mks.MOVE_ABS_AXIS, timeout_s=15.0)
+        self.wait_still()
 
 
 def ext_to_motor_counts(ext_counts: int) -> float:
