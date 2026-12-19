@@ -82,6 +82,7 @@ class Session:
         seconds: float,
         stop_acc: int | None,
         stop_timeout_s: float = 5.0,
+        on_poll=None,
     ) -> tuple[list[tuple[int, int]], list[int]]:
         """Run in speed mode for a limited time, then stop.
 
@@ -90,6 +91,8 @@ class Session:
                 with emergency stop (0xF7) instead.
             stop_timeout_s: how long to wait for the "stopped" reply (status 2)
                 after a ramped stop. Ramping down from a high speed takes long.
+            on_poll: called with no arguments once per watchdog poll while the
+                motor runs, for scripts that take their own readings.
 
         While running, the motor's encoder is polled about every 10 ms. If it
         leaves the session's window, LimitError is raised, and the
@@ -112,6 +115,8 @@ class Session:
                 raise safety.LimitError(f"left the window at {position} counts")
             sample = self.encoder.latest()
             samples.append((sample.esp_us, sample.count))
+            if on_poll is not None:
+                on_poll()
             time.sleep(0.01)
         if stop_acc is None:
             self.motor.emergency_stop()

@@ -87,15 +87,27 @@ and read back. Whether it survives a power cycle was not tested.
 
 ### 4. Speed parameter against real speed
 
-**The real speed is 0.4% to 1.8% above the parameter**, measured with the external
+**Up to 150, the real speed is 0.4% to 1.8% above the parameter**, measured with the external
 encoder over 0.2 s of steady running. Trace: `q45_speed_ramps_01`.
 
 | Speed parameter | 30 | 60 | 90 | 100 | 120 | 150 |
 |---|---|---|---|---|---|---|
 | Measured RPM | 30.55 | 60.95 | 91.09 | 100.4-101.4 | 121.20 | 150.82 |
 
-**Not tested above 150.** With acc 100 or less, the ramp to 200-300 RPM does not fit in
-the bench limit of 2 revolutions either side of the start.
+**From 200 to 3000 the real speed is 0.6% above the parameter**, the same in both
+directions. Each speed was held for 1 s after a ramp at acc 100, with the bench limits
+widened for this one test. Trace: `q4b_high_speed_01`.
+
+| Speed parameter | 200 | 300 | 400 | 600 | 800 | 1000 | 1500 | 2000 | 2500 | 3000 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Measured RPM | 201.3 | 301.9 | 402.5 | 603.9 | 805.2 | 1006.4 | 1509.8 | 2012.7 | 2515.4 | 3017.3 |
+
+- The motor reached 3000 RPM unloaded, on this supply. Under load the top speed may be lower.
+- Every stop was answered with status 1, then status 2 at rest.
+- Over runs of up to 1235 revolutions the two encoders stayed within 0.75 degrees of
+  each other, so neither loses counts at 3000 RPM.
+- The emergency stop was not tested at speed. The manual advises against an immediate
+  stop above 1000 RPM (section 6.3).
 
 ### 5. Does acc follow the manual's formula?
 
@@ -305,6 +317,26 @@ candump contain the same frames in the same order in all 7 runs.
 - **Ramps look faster than the manual's formula.** A 4096-count move at speed 60, acc 10
   completed in 0.52 s. The formula in section 6.1 gives about 0.86 s. Explained in
   question 5: the motor jumps to about 25 RPM before it ramps.
+
+## Extra reads and settings (Phase 6)
+
+Traces: `check_extras_02`, `q14_speed_reading_01`, `configure_motor_01`.
+
+- **The speed reading (`0x32`) is too slow for control.** It is the average speed over
+  about one second, and it only changes about once per second. After a start or stop it
+  is wrong for 1 to 2 s: it read 11 while the motor ran at a steady 60, and 45 for a
+  second after the motor had stopped. Once settled it is right (60 at 60 RPM, 30 at 30)
+  and its sign follows the encoder. For a live speed, difference two `0x31` readings.
+- **Angle error (`0x39`)** is 0 at rest and stayed within 195 units (1.4 degrees) during
+  30 RPM runs with ramps. The unit is 1/51200 of a revolution, not encoder counts.
+- **Stall protection state (`0x3E`)** reads 0. Protection is off on this motor, so a
+  tripped state was not seen.
+- **Release protection (`0x3D`) answers status 0 when nothing is tripped.** The driver
+  raises `MotorError` for it, as for any status 0. Releasing a real trip was not tested.
+- **Not sent to the motor:** set working current (`0x83`) and set work mode (`0x82`).
+  They are built from the manual's layout and tested against synthetic replies only,
+  because the motor already holds the standard values. Set CanRSP (`0x8C`) was sent in
+  question 3.
 
 ## Errors in the manual
 

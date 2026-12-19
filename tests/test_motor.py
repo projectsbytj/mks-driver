@@ -13,6 +13,7 @@ import can
 import pytest
 
 from mks_driver import frame, units
+from mks_driver import motor as mks
 from mks_driver.bus import Bus, BusError, ReplyTimeout
 from mks_driver.motor import Motor, MotorError
 
@@ -321,3 +322,76 @@ def test_units():
     assert units.counts_to_degrees(16384) == 360.0
     assert units.degrees_to_counts(90) == 4096
     assert units.rad_per_s_to_rpm(units.rpm_to_rad_per_s(300)) == pytest.approx(300)
+
+
+# ---------------- Phase 6: extra reads and stored settings ----------------
+
+
+def test_recorded_speed_angle_error_and_protection(rig):
+    motor, fake, _ = rig
+    assert motor.read_speed() == 0
+    assert motor.read_angle_error() == -3  # recorded reply: ff ff ff fd
+    assert motor.read_protection() is False
+    assert fake.sent == [bytes.fromhex("3233"), bytes.fromhex("393a"), bytes.fromhex("3e3f")]
+
+
+def test_recorded_settings(rig):
+    motor, fake, _ = rig
+    assert motor.read_setting(mks.SET_WORK_MODE) == bytes([mks.MODE_SR_VFOC])
+    assert motor.read_setting(mks.SET_WORKING_CURRENT) == (2000).to_bytes(2, "big")
+    assert motor.read_setting(mks.SET_RESPOND) == b"\x01\x01"
+    assert fake.sent[0] == bytes.fromhex("008283")
+
+
+def test_synthetic_unreadable_setting_raises(rig):
+    motor, fake, _ = rig
+    fake.replies[reply(0x00, 0x80)] = [reply(0x80, 0xFF, 0xFF)]
+    with pytest.raises(MotorError, match="cannot be read"):
+        motor.read_setting(0x80)
+
+
+def test_synthetic_negative_speed(rig):
+    motor, fake, _ = rig
+    fake.replies[reply(0x32)] = [reply(0x32, 0xFF, 0xC4)]
+    assert motor.read_speed() == -60
+
+
+def test_set_commands_build_the_manual_layouts(rig):
+    """The frames follow manual section 5.2; the replies here are synthetic."""
+    motor, fake, _ = rig
+    fake.replies[reply(0x83, 0x07, 0xD0)] = [reply(0x83, 1)]
+    fake.replies[reply(0x8C, 1, 0)] = [reply(0x8C, 1)]
+    fake.replies[reply(0x82, 5)] = [reply(0x82, 1)]
+    motor.set_working_current(2000)
+    motor.set_respond(True, False)
+    motor.set_work_mode(mks.MODE_SR_VFOC)
+    assert fake.sent == [
+        bytes.fromhex("8307d05b"), bytes.fromhex("8c01008e"), bytes.fromhex("820588")
+    ]
+
+
+def test_synthetic_failed_set_raises(rig):
+    motor, fake, _ = rig
+    fake.replies[reply(0x83, 0x03, 0xE8)] = [reply(0x83, 0)]
+    with pytest.raises(MotorError):
+        motor.set_working_current(1000)
+
+
+@pytest.mark.parametrize("call", [
+    lambda m: m.set_working_current(3001),
+    lambda m: m.set_working_current(-1),
+    lambda m: m.set_work_mode(6),
+])
+def test_out_of_range_settings_are_refused_before_sending(rig, call):
+    motor, fake, _ = rig
+    with pytest.raises(ValueError):
+        call(motor)
+    assert fake.sent == []
+
+
+def test_recorded_release_with_nothing_tripped_raises(rig):
+    """Reply 3d 00 3e, recorded in traces/check_extras_02.can.csv."""
+    motor, fake, _ = rig
+    fake.replies[reply(0x3D)] = [bytes.fromhex("3d003e")]
+    with pytest.raises(MotorError):
+        motor.release_protection()

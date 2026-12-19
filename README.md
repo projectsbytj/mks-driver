@@ -4,8 +4,9 @@ A small, synchronous Python driver for the **MKS SERVO42D** closed-loop stepper 
 CAN. Every behaviour it relies on is checked on a bench rig against an external encoder,
 because the manual contradicts itself in places.
 
-> **Status: Phase 4 of 7.** The core commands work and the motor's reply behaviour is
-> measured (see `FINDINGS.md`). Homing is not implemented yet.
+> **Status: Phases 1-4 and 6 of 7.** The core commands, extra reads and settings work,
+> and the motor's reply behaviour is measured (see `FINDINGS.md`). Homing (Phase 5) is
+> not implemented yet.
 >
 > **Read the top of `FINDINGS.md` before relying on this motor:** its "complete" status
 > does not prove it reached the target.
@@ -73,6 +74,14 @@ about 25 RPM first.
 | `read_encoder()` | `0x31` | Position in counts. Positive is counterclockwise, facing the shaft end. |
 | `query_status()` | `0xF1` | 1 stopped, 2 speeding up, 3 slowing down, 4 full speed, 5 homing, 6 calibrating |
 | `read_io()` | `0x34` | IO byte; bit 0 is IN_1, the limit switch input |
+| `read_speed()` | `0x32` | RPM, signed like the encoder. A one-second average, 1-2 s behind. |
+| `read_angle_error()` | `0x39` | Commanded minus real angle, in 1/51200 of a revolution |
+| `read_protection()` | `0x3E` | True if stall protection has tripped |
+| `release_protection()` | `0x3D` | Nothing. Raises if nothing was tripped. |
+| `read_setting(code)` | `0x00` | A stored setting as raw bytes, laid out like the command that sets it |
+| `set_working_current(mA)` | `0x83` | Nothing. **Writes flash.** |
+| `set_respond(respond, active)` | `0x8C` | Nothing. **Writes flash.** |
+| `set_work_mode(mode)` | `0x82` | Nothing. **Writes flash.** |
 | `enable(on)` | `0xF3` | Nothing |
 | `move_abs(speed, acc, target, replace=False)` | `0xF5` | Immediate status, 1 = starting |
 | `stop_move_abs(acc)` | `0xF5` | Immediate status. acc 0 stops at once. |
@@ -117,6 +126,21 @@ methods always work this way.
 Each script prints what it measured and `PASS` or `FAIL`, and records its logs under
 `traces/`. All motion goes through `bench/safety.py`: speed up to 300, acc 1-100, and
 within 2 revolutions of the start. Any error or Ctrl+C sends an emergency stop.
+
+A script that needs more passes its own `safety.Limits` to `bench_session()`, which
+prints them when the run starts. Only `q4b_high_speed` does (speed up to 3000).
+
+### Configuring a motor
+
+```bash
+.venv/bin/python -m bench.configure_motor --read-only   # show the stored settings
+.venv/bin/python -m bench.configure_motor               # offer each change
+```
+
+The standard configuration is SR_vFOC mode, 2000 mA and CanRSP respond + active. The
+script shows every stored setting, asks before each write to the motor's flash, reads
+the value back, and prints a before/after comparison. It never changes the CAN ID or
+bitrate.
 
 ## Frames: `mks_driver.frame`
 

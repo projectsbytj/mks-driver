@@ -33,8 +33,16 @@ from mks_driver import frame
 from mks_driver.bus import Bus
 
 # Command codes, named as in the manual.
+READ_SETTING = 0x00
 READ_ENCODER = 0x31
+READ_SPEED = 0x32
 READ_IO = 0x34
+READ_ANGLE_ERROR = 0x39
+RELEASE_PROTECTION = 0x3D
+READ_PROTECTION = 0x3E
+SET_WORK_MODE = 0x82
+SET_WORKING_CURRENT = 0x83
+SET_RESPOND = 0x8C
 QUERY_STATUS = 0xF1
 ENABLE = 0xF3
 MOVE_ABS_AXIS = 0xF5
@@ -43,6 +51,12 @@ EMERGENCY_STOP = 0xF7
 
 MAX_SPEED = 3000
 MAX_ACC = 255
+MAX_CURRENT_MA = 3000  # SERVO42D; the 57D allows 5200
+ANGLE_ERROR_PER_REV = 51200  # unit of read_angle_error()
+
+# Work modes (0x82). Only the SR_ modes accept motion commands over CAN.
+MODE_CR_OPEN, MODE_CR_CLOSE, MODE_CR_VFOC = 0, 1, 2
+MODE_SR_OPEN, MODE_SR_CLOSE, MODE_SR_VFOC = 3, 4, 5
 
 # Status byte of a move or stop reply (0xF4, 0xF5, 0xF6, 0xFD, 0xFE).
 STATUS_FAIL = 0
@@ -99,6 +113,54 @@ class Motor:
         """
         return _one_byte(self.send_raw(READ_IO))
 
+    def read_speed(self) -> int:
+        """Return the motor's own speed reading in RPM (0x32, int16).
+
+        The sign follows the encoder: positive while the count goes up.
+        """
+        return frame.unpack_int(self._payload(self.send_raw(READ_SPEED), 2), 2)
+
+    def read_angle_error(self) -> int:
+        """Return commanded angle minus real angle (0x39, int32).
+
+        The unit is 1/51200 of a revolution (ANGLE_ERROR_PER_REV), which is
+        NOT the encoder's unit. About 142 per degree.
+        """
+        return frame.unpack_int(self._payload(self.send_raw(READ_ANGLE_ERROR), 4), 4)
+
+    def read_protection(self) -> bool:
+        """Return True if stall protection has tripped (0x3E).
+
+        Always False while the Protect setting is off.
+        """
+        return _flag(self.send_raw(READ_PROTECTION))
+
+    def release_protection(self) -> None:
+        """Clear a tripped stall protection (0x3D). Raises MotorError on status 0.
+
+        Measured: the motor answers 0 when there is nothing to release, so
+        call this only after read_protection() returned True.
+        """
+        self._status(self.send_raw(RELEASE_PROTECTION))
+
+    def read_setting(self, code: int) -> bytes:
+        """Return a stored setting as raw bytes (0x00 + the setting's command code).
+
+        The bytes have the same layout as the payload of the command that sets
+        it, e.g. read_setting(SET_WORKING_CURRENT) returns 2 bytes of mA.
+
+        The reply carries the setting's code, not 0x00, as its command byte. A
+        setting that cannot be read answers FF FF, which raises MotorError.
+        """
+        unread = self.bus.pending(self.can_id, code)
+        if unread:
+            raise MotorError(f"{unread} unread reply(s) to command {code:#04x}")
+        self.bus.send(self.can_id, READ_SETTING, bytes([code]))
+        reply = self.bus.wait_reply(self.can_id, code, self.timeout_s)
+        if reply.payload == b"\xff\xff":
+            raise MotorError(f"setting {code:#04x} cannot be read")
+        return reply.payload
+
     def query_status(self) -> int:
         """Return the motion state (0xF1).
 
@@ -121,6 +183,43 @@ class Motor:
         """
         self.bus.send(self.can_id, EMERGENCY_STOP)
         self._status(self.bus.wait_reply(self.can_id, EMERGENCY_STOP, self.timeout_s))
+
+    # ---------------- Settings stored in the motor ----------------
+    #
+    # These three WRITE TO THE MOTOR'S FLASH: the value survives a power cycle
+    # and changes how the motor behaves for every program that uses it.
+
+    def set_working_current(self, milliamps: int) -> None:
+        """Store the working current, "Ma" on the screen (0x83). Writes flash.
+
+        In the vFOC modes this is the upper limit; the motor draws what it needs.
+        """
+        if not 0 <= milliamps <= MAX_CURRENT_MA:
+            raise ValueError(f"current must be 0..{MAX_CURRENT_MA} mA, got {milliamps}")
+        self._status(self.send_raw(SET_WORKING_CURRENT, frame.pack_uint(milliamps, 2)))
+
+    def set_respond(self, respond: bool, active: bool) -> None:
+        """Store which replies motion commands get, "CanRSP" (0x8C). Writes flash.
+
+        Measured (FINDINGS.md, question 3):
+            respond, active   status 1 at once, status 2 at the end (default)
+            respond only      status 1 only
+            respond off       no reply to motion commands at all
+        Reads are answered in every case. With respond off, this command gets
+        no reply either, so it raises ReplyTimeout although the setting was
+        stored; confirm with read_setting(SET_RESPOND).
+        """
+        self._status(self.send_raw(SET_RESPOND, bytes([int(respond), int(active)])))
+
+    def set_work_mode(self, mode: int) -> None:
+        """Store the work mode, "Mode" (0x82). Writes flash.
+
+        Motion commands over CAN need one of the SR_ modes (3 to 5). Putting
+        the motor in a CR_ mode hands it to the step/dir pins.
+        """
+        if not 0 <= mode <= 5:
+            raise ValueError(f"mode must be 0..5, got {mode}")
+        self._status(self.send_raw(SET_WORK_MODE, bytes([mode])))
 
     # ---------------- Position: absolute move by axis ----------------
 
@@ -223,6 +322,14 @@ class Motor:
             raise MotorError(f"expected status 1 for {cmd:#04x}, got {status}")
         return status
 
+    def _payload(self, reply: frame.Frame, size: int) -> bytes:
+        if len(reply.payload) != size:
+            raise MotorError(
+                f"expected {size} data bytes in the reply to {reply.cmd:#04x}, "
+                f"got {reply.payload.hex(' ')}"
+            )
+        return reply.payload
+
     def _status(self, reply: frame.Frame) -> int:
         status = _one_byte(reply)
         if status == STATUS_FAIL:
@@ -236,6 +343,13 @@ def _one_byte(reply: frame.Frame) -> int:
             f"expected a 1-byte reply to {reply.cmd:#04x}, got {reply.payload.hex(' ')}"
         )
     return reply.payload[0]
+
+
+def _flag(reply: frame.Frame) -> bool:
+    value = _one_byte(reply)
+    if value not in (0, 1):
+        raise MotorError(f"expected 0 or 1 in the reply to {reply.cmd:#04x}, got {value}")
+    return bool(value)
 
 
 def _check_speed_acc(speed: int, acc: int) -> None:
