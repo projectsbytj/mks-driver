@@ -38,3 +38,17 @@ def test_run_time_limit(seconds):
 def test_stop_acc_limit(acc):
     with pytest.raises(safety.LimitError):
         safety.check_stop_acc(acc)
+
+
+def test_wider_limits_are_per_call_and_leave_the_default_alone():
+    wide = safety.Limits(max_speed=3000, window_counts=10_000_000, max_speed_run_s=60)
+    safety.check_speed_acc(3000, 100, wide)
+    safety.check_target(0, 9_000_000, wide)
+    safety.check_run_time(60, wide)
+    assert safety.inside_window(0, -9_000_000, wide)
+    with pytest.raises(safety.LimitError):
+        safety.check_speed_acc(3001, 100, wide)
+    with pytest.raises(safety.LimitError):
+        safety.check_speed_acc(3000, 101, wide)  # acc was not widened
+    with pytest.raises(safety.LimitError):
+        safety.check_speed_acc(301, 10)  # the default is unchanged

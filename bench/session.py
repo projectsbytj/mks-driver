@@ -7,7 +7,8 @@ A session
 * refuses to start while another known motor program is running,
 * records three logs under traces/<name>_NN: the driver's frame log (.can.csv),
   an independent candump (.candump.log) and the external encoder (.encoder.csv),
-* reads the start position, which the +/-2 revolution window is measured from,
+* reads the start position, which the position window is measured from
+  (+/-2 revolutions unless the script passes wider safety.Limits),
 * sends emergency stop (0xF7) if the script fails or Ctrl+C is pressed.
 """
 
@@ -38,7 +39,14 @@ TRACES = Path("traces")  # relative on purpose: logs must not contain home paths
 class Session:
     """What a bench script works with. Motion goes through the checked methods."""
 
-    def __init__(self, motor: mks.Motor, encoder: EncoderReader, stem: Path):
+    def __init__(
+        self,
+        motor: mks.Motor,
+        encoder: EncoderReader,
+        stem: Path,
+        limits: safety.Limits = safety.BENCH,
+    ):
+        self.limits = limits
         self.motor = motor
         self.encoder = encoder
         self.stem = stem
@@ -47,8 +55,8 @@ class Session:
     # ---------------- Checked motion ----------------
 
     def move_abs(self, speed: int, acc: int, target: int, *, replace: bool = False) -> int:
-        safety.check_speed_acc(speed, acc)
-        safety.check_target(self.start, target)
+        safety.check_speed_acc(speed, acc, self.limits)
+        safety.check_target(self.start, target, self.limits)
         return self.motor.move_abs(speed, acc, target, replace=replace)
 
     def send_move_abs(self, speed: int, acc: int, target: int) -> int:
@@ -57,13 +65,13 @@ class Session:
         For experiments on reply ordering, where the driver's own reply handling
         would get in the way. Read the replies from the frame log afterwards.
         """
-        safety.check_speed_acc(speed, acc)
-        safety.check_target(self.start, target)
+        safety.check_speed_acc(speed, acc, self.limits)
+        safety.check_target(self.start, target, self.limits)
         payload = frame.pack_uint(speed, 2) + bytes([acc]) + frame.pack_int24(target)
         return self.motor.bus.send(self.motor.can_id, mks.MOVE_ABS_AXIS, payload)
 
     def stop_move_abs(self, acc: int) -> int:
-        safety.check_stop_acc(acc)
+        safety.check_stop_acc(acc, self.limits)
         return self.motor.stop_move_abs(acc)
 
     def run_speed_timed(
@@ -73,31 +81,34 @@ class Session:
         acc: int,
         seconds: float,
         stop_acc: int | None,
+        stop_timeout_s: float = 5.0,
     ) -> tuple[list[tuple[int, int]], list[int]]:
         """Run in speed mode for a limited time, then stop.
 
         Args:
             stop_acc: ramp for the 0xF6 stop (0 = immediate). None ends the run
                 with emergency stop (0xF7) instead.
+            stop_timeout_s: how long to wait for the "stopped" reply (status 2)
+                after a ramped stop. Ramping down from a high speed takes long.
 
         While running, the motor's encoder is polled about every 10 ms. If it
-        leaves the +/-2 revolution window, LimitError is raised, and the
+        leaves the session's window, LimitError is raised, and the
         session's emergency stop follows.
 
         Returns (samples, stop_statuses): samples are (esp_us, external count)
         pairs taken while running; stop_statuses are the status bytes of the
         replies to the stop, in the order received.
         """
-        safety.check_speed_acc(speed, acc)
-        safety.check_run_time(seconds)
+        safety.check_speed_acc(speed, acc, self.limits)
+        safety.check_run_time(seconds, self.limits)
         if stop_acc is not None:
-            safety.check_stop_acc(stop_acc)
+            safety.check_stop_acc(stop_acc, self.limits)
         self.motor.run_speed(dir_bit, speed, acc)
         samples = []
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             position = self.motor.read_encoder()
-            if not safety.inside_window(self.start, position):
+            if not safety.inside_window(self.start, position, self.limits):
                 raise safety.LimitError(f"left the window at {position} counts")
             sample = self.encoder.latest()
             samples.append((sample.esp_us, sample.count))
@@ -107,7 +118,7 @@ class Session:
             return samples, []
         statuses = [self.motor.stop_speed(stop_acc)]
         if statuses[0] == mks.STATUS_STARTING:
-            statuses.append(self.motor.wait_done(mks.SPEED_MODE, timeout_s=5.0))
+            statuses.append(self.motor.wait_done(mks.SPEED_MODE, timeout_s=stop_timeout_s))
         return samples, statuses
 
     # ---------------- Measuring ----------------
@@ -192,7 +203,13 @@ def _free_stem(name: str) -> Path:
 
 
 @contextlib.contextmanager
-def bench_session(name: str):
+def bench_session(name: str, limits: safety.Limits = safety.BENCH):
+    """Open the logs, motor and encoder for one bench run. See the module text.
+
+    Args:
+        limits: the limits the session's checked methods enforce. The default
+            is the standard bench set.
+    """
     refuse_if_other_controller_runs()
     stem = _free_stem(name)
     with contextlib.ExitStack() as stack:
@@ -208,8 +225,10 @@ def bench_session(name: str):
         encoder = stack.enter_context(
             EncoderReader(find_esp32_port(), csv_path=f"{stem}.encoder.csv")
         )
-        session = Session(motor, encoder, stem)
+        session = Session(motor, encoder, stem, limits)
         print(f"logging to {stem}.*   start position {session.start} counts")
+        if limits != safety.BENCH:
+            print(f"NON-DEFAULT LIMITS: {limits}")
         try:
             yield session
         except BaseException as error:
