@@ -181,6 +181,12 @@ class Motor:
 
         The frame is sent even if an old 0xF7 reply is unread, because a stop
         must never be refused.
+
+        Measured: a motor that is already at rest answers status 0, which
+        raises MotorError like any status 0. And after fast streaming one
+        emergency stop may not hold: the motor can start a command it kept from
+        the stream (FINDINGS.md, question 7). Send it again while the motor is
+        still moving.
         """
         self.bus.send(self.can_id, EMERGENCY_STOP)
         self._status(self.bus.wait_reply(self.can_id, EMERGENCY_STOP, self.timeout_s))

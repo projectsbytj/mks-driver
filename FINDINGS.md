@@ -5,11 +5,15 @@ Motor firmware V1.0.6, 16 subdivisions, SR_vFOC, 2000 mA.
 
 ## Read this first: two things the manual does not tell you
 
-1. **Status 2 ("complete") does not prove the motor is at its target.** After streaming
-   at 400 Hz or faster, the motor can run an old command from the stream a second time,
-   stop at that command's target, and report status 2 there (question 7). Always check
-   the position with `0x31`.
-2. **There are no abort frames.** A move that is replaced never reports anything. Only the
+1. **Status 2 ("complete") does not prove the motor is at its target.** While targets
+   are streamed, the motor can keep one of the commands and run it a second time when
+   its motion next ends, by itself, with nothing sent to it (question 7). It happened
+   in about 5 streams of 6 at 500 Hz, 1 of 5 at 200 Hz, and never at 100 Hz or below.
+   Always check the position with `0x31`.
+2. **One emergency stop is not enough after a stream.** If the motor has kept a command,
+   it starts that command as soon as the stop has taken effect. Send the stop three
+   times, 50 ms apart (question 7).
+3. **There are no abort frames.** A move that is replaced never reports anything. Only the
    last command completes (question 2).
 
 ## Recommended reply handling for streaming trajectories
@@ -24,13 +28,18 @@ For a trajectory server that streams `0xF5` targets:
 3. **Ignore status 2 while streaming.** The motor sends one whenever it briefly catches
    up with the latest target, 10 to 27 times in a 4 s stream. In the driver,
    `move_abs(..., replace=True)` discards these, and raises if one of them is a failure.
-4. **Stream at 50-200 Hz per motor, no faster.** Tracking stops improving at 100 Hz, and
-   at 400 Hz and above the move after the stream went to the wrong place in 12 of 21
-   tries (0 of 21 at 100-200 Hz).
-5. **End a trajectory like this:** send the final target, wait for status 2, wait until
-   the motor is at rest, then read `0x31` and compare it with the target. Do not send a
-   new, unrelated move while the motor is still finishing the stream.
-6. **Take position feedback from `0x31`**, never from the commanded value. It replies in
+4. **Stream at 50-100 Hz per motor, no faster.** Tracking stops improving at 100 Hz. The
+   motor's habit of running a kept command again grows with the rate: 0 of 24 streams
+   at 50 and 100 Hz, 2 of 10 at 200 Hz, 5 of 10 at 300 Hz, 64 of 80 at 500 Hz.
+5. **End a trajectory like this:** send the final target, wait for status 2, wait 0.5 s,
+   then check that the motor is at rest (`0xF1` = 1) and that `0x31` matches the target.
+   A kept command starts within 0.1 s of the status 2, so this catches it.
+6. **If the motor moves when it should not** (after status 2, or after a stop): send the
+   `0xF5` stop form with acc 0 three times, 50 ms apart, then send the target again as
+   an ordinary move and verify. In 10 of 10 tries this held the motor within 300 counts
+   (7 degrees) and the move after it ended at its target. Use the same triple pattern
+   for an emergency stop (`0xF7`).
+7. **Take position feedback from `0x31`**, never from the commanded value. It replies in
    every CanRSP mode and agrees with the external encoder to 0.75 degrees.
 
 Bus time on this setup (CANable with slcan firmware over USB): one request and its reply
@@ -229,10 +238,62 @@ What did **not** trigger it:
 - A fast stream with a fixed speed of 50, or without a reversal (6 of 6 ok, but in the
   fixed-speed runs the motor had already arrived).
 
-Why the motor keeps an old command, and what makes it run one, is not known; that is
-inside its firmware. 21 clean tries at 100-200 Hz make that range look safe, and do not
-prove it. This is why the recommendation above says to verify the position after every
-trajectory.
+#### Root cause, as far as it can be seen from outside
+
+**The fault is a timing race inside the motor's firmware, between a move ending and a new
+command arriving.** It cannot be fixed from the host; it can be made rare, detected, and
+cleaned up. What supports that, with a larger stream (1.5 revolutions out in 1.6 s and
+back in 2.4 s, so that every command can be told apart; `q7g_replay_hunt`):
+
+- **No follow-up move is needed.** With nothing sent after the stream, the motor reached
+  the final target and then ran the kept command by itself: 9 of 10 at 500 Hz
+  (`q7g_replay_hunt_08`).
+- **The kept command is one that arrived as the motor caught up with its target.** At
+  that moment the motor brakes from about 60 to about 15 RPM and falls 1500 to 2000
+  counts behind. The command sent then is the one it later runs again (its target
+  matched the end point within 6 counts in 9 of 9 cases, `q7g_replay_hunt_02`).
+  A stream whose speed value is below the path speed moves the event to the
+  turnaround, where the target passes the motor: then the same command is repeated
+  every time (10 of 12, end points within 9 counts of each other, `q7g_replay_hunt_09`).
+- **It becomes more likely the faster commands arrive:**
+
+  | Rate | 50 Hz | 100 Hz | 200 Hz | 250 Hz | 300 Hz | 500 Hz |
+  |---|---|---|---|---|---|---|
+  | Streams ending in the wrong place | 0 of 12 | 0 of 12 | 2 of 10 | 3 of 10 | 5 of 10 | 64 of 80 |
+
+  The earlier "0 of 21 at 100-200 Hz" was with a smaller, slower stream. 200 Hz is not safe.
+- **Host timing is not the cause.** At 500 Hz it made no difference whether late commands
+  were sent in a burst (17 of 22), never closer than 2 ms (10 of 12), at least 1 ms
+  after the previous reply (9 of 12), or 5 ms after any slow reply (11 of 12). Targets
+  30 ms ahead of the path did not help either (8 of 12).
+- **It is not the status 2 frame.** With CanRSP active off the motor sends no status 2,
+  and still ran a kept command in 6 of 12 streams (`q7m_active_off_01`).
+- **The motor was caught mixing the two events on the wire.** Once in 926,673 recorded
+  frames it sent `F5 01 F8`: status 1 (the reply to a new command) with the checksum of
+  status 2 (move complete), 0.17 ms after a normal status 1, while it was catching up
+  with a slow target (`q7g_replay_hunt_17`, in both the driver's log and the candump).
+  The two replies were being built at the same time in the same memory.
+- **Short command sequences do not trigger it.** A move ending early followed by two
+  commands, a reversal followed by one command or by a 0.6 s train, and a command just
+  after a zero-distance move: 0 of 114 (`q7h_starve`, `q7i_reverse`,
+  `q7j_reverse_train`, `q7k_arrival`). So the window is narrow, and what exactly has to
+  coincide inside the motor is still not known.
+
+**A kept command runs when the current motion ends, however it ends:**
+
+| After the stream | What the motor did | Trace |
+|---|---|---|
+| Nothing sent | Reached the final target, then ran the kept command (9 of 10) | `q7g_replay_hunt_08` |
+| One `0xF5` stop | Stopped, then ran the kept command (8 of 8 still moving when stopped) | `q7g_replay_hunt_10` |
+| One emergency stop `0xF7` | Stopped, then ran the kept command (4 of the 5 recorded) | `q7g_replay_hunt_11`, `_12` |
+| Three `0xF5` stops with acc 0, 50 ms apart | Moved at most 300 counts, then stayed. The next move was correct (10 of 10). | `q7g_replay_hunt_13` |
+| Three `0xF7`, 50 ms apart | Moved at most 270 counts, then stayed. The next move was correct (10 of 10). | `q7g_replay_hunt_20` |
+
+A kept command is used up when it has run. The bench session's automatic emergency stop
+now sends `0xF7` three times for this reason.
+
+**`0xF7` answers status 0 when the motor is already at rest** (3 of 3,
+`q15_estop_at_rest_01`). The driver raises `MotorError` for it, as for any status 0.
 The 1000 Hz trial in the table started from such a wrong place, so its tracking figures
 are meaningless.
 

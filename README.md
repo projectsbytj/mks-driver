@@ -88,7 +88,7 @@ about 25 RPM first.
 | `stop_move_abs(acc)` | `0xF5` | Immediate status. acc 0 stops at once. |
 | `run_speed(dir_bit, speed, acc, replace=False)` | `0xF6` | Immediate status. dir_bit 1 counts up. Runs until stopped. |
 | `stop_speed(acc)` | `0xF6` | Immediate status |
-| `emergency_stop()` | `0xF7` | Nothing. The motor stays enabled. |
+| `emergency_stop()` | `0xF7` | Nothing. The motor stays enabled. Raises if the motor was already at rest. After a stream, send it three times (see `FINDINGS.md`). |
 | `wait_done(cmd, timeout_s)` | | Status of the next reply to `cmd`: 2 complete, 3 end limit |
 | `send_raw(cmd, payload)` | any | The first reply as a `Frame`, unchecked |
 
@@ -106,9 +106,11 @@ replies can only be matched by command code. `emergency_stop()` is never refused
 To replace a running move, or to stream targets, pass `replace=True`:
 
 ```python
-for target in targets:                                   # 50-200 Hz, no faster
+for target in targets:                                   # 50-100 Hz, no faster
     motor.move_abs(speed, acc, target, replace=True)     # returns after status 1
 motor.wait_done(MOVE_ABS_AXIS, timeout_s=5)              # status 2 of the last one
+time.sleep(0.5)                                          # a kept command would start now
+assert motor.query_status() == 1                         # at rest
 assert abs(motor.read_encoder() - targets[-1]) < 20      # status 2 alone is not proof
 ```
 

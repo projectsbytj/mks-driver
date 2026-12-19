@@ -403,3 +403,11 @@ def test_recorded_set_zero(rig):
     fake.replies[bytes.fromhex("9293")] = [bytes.fromhex("920194")]
     motor.set_zero()
     assert fake.sent == [bytes.fromhex("9293")]
+
+
+def test_recorded_emergency_stop_at_rest_raises(rig):
+    """Reply f7 00 f8, recorded in traces/q15_estop_at_rest_01.can.csv."""
+    motor, fake, _ = rig
+    fake.replies[reply(0xF7)] = [reply(0xF7, 0)]
+    with pytest.raises(MotorError):
+        motor.emergency_stop()

@@ -156,6 +156,26 @@ class Session:
         self.wait_still()
 
 
+def emergency_stop_hard(motor: mks.Motor, times: int = 3, gap_s: float = 0.05) -> list[int]:
+    """Send emergency stop (0xF7) several times and return the status of each.
+
+    One 0xF7 is not enough after fast streaming: the motor can hold on to an
+    old command and start it as soon as the current motion ends, even when an
+    emergency stop ended it (FINDINGS.md, question 7). The repeats stop that
+    motion within gap_s.
+
+    Status 0 is not treated as an error here: the motor answers 0 to an
+    emergency stop when it is already at rest.
+    """
+    statuses = []
+    for _ in range(times):
+        motor.bus.drain(motor.can_id, mks.EMERGENCY_STOP)
+        motor.bus.send(motor.can_id, mks.EMERGENCY_STOP)
+        statuses.append(motor.bus.wait_reply(motor.can_id, mks.EMERGENCY_STOP, motor.timeout_s).payload[0])
+        time.sleep(gap_s)
+    return statuses
+
+
 def ext_to_motor_counts(ext_counts: int) -> float:
     """Convert external encoder counts (2400/rev) to motor counts (16384/rev)."""
     return ext_counts * COUNTS_PER_REV / EXT_COUNTS_PER_REV
@@ -239,8 +259,7 @@ def bench_session(name: str, limits: safety.Limits = safety.BENCH):
         except BaseException as error:
             # Covers Ctrl+C too. The original error is re-raised either way.
             try:
-                motor.emergency_stop()
-                error.add_note("emergency stop (0xF7) was sent and acknowledged")
+                error.add_note(f"emergency stop (0xF7) sent 3 times, replies {emergency_stop_hard(motor)}")
             except BaseException as stop_error:
                 error.add_note(f"EMERGENCY STOP FAILED: {stop_error!r}")
             raise
