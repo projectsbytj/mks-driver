@@ -6,7 +6,7 @@ because the manual contradicts itself in places.
 
 > **Status: Phases 1-4 and 6 of 7.** The core commands, extra reads and settings work,
 > and the motor's reply behaviour is measured (see `FINDINGS.md`). Homing (Phase 5) is
-> not implemented yet.
+> not implemented yet, apart from `set_zero()`.
 >
 > **Read the top of `FINDINGS.md` before relying on this motor:** its "complete" status
 > does not prove it reached the target.
@@ -82,6 +82,7 @@ about 25 RPM first.
 | `set_working_current(mA)` | `0x83` | Nothing. **Writes flash.** |
 | `set_respond(respond, active)` | `0x8C` | Nothing. **Writes flash.** |
 | `set_work_mode(mode)` | `0x82` | Nothing. **Writes flash.** |
+| `set_zero()` | `0x92` | Nothing. The current position becomes 0; the motor does not move. |
 | `enable(on)` | `0xF3` | Nothing |
 | `move_abs(speed, acc, target, replace=False)` | `0xF5` | Immediate status, 1 = starting |
 | `stop_move_abs(acc)` | `0xF5` | Immediate status. acc 0 stops at once. |

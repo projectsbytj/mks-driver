@@ -5,9 +5,10 @@ Motor firmware V1.0.6, 16 subdivisions, SR_vFOC, 2000 mA.
 
 ## Read this first: two things the manual does not tell you
 
-1. **Status 2 ("complete") does not prove the motor is at its target.** After fast
-   streaming, the motor several times ran about 200 degrees the wrong way and then
-   reported status 2 there (question 7). Always check the position with `0x31`.
+1. **Status 2 ("complete") does not prove the motor is at its target.** After streaming
+   at 400 Hz or faster, the motor can run an old command from the stream a second time,
+   stop at that command's target, and report status 2 there (question 7). Always check
+   the position with `0x31`.
 2. **There are no abort frames.** A move that is replaced never reports anything. Only the
    last command completes (question 2).
 
@@ -24,8 +25,8 @@ For a trajectory server that streams `0xF5` targets:
    up with the latest target, 10 to 27 times in a 4 s stream. In the driver,
    `move_abs(..., replace=True)` discards these, and raises if one of them is a failure.
 4. **Stream at 50-200 Hz per motor, no faster.** Tracking stops improving at 100 Hz, and
-   at 400 Hz and above the move after the stream went to the wrong place in 5 of 6 tries
-   (0 of 5 at 100-200 Hz).
+   at 400 Hz and above the move after the stream went to the wrong place in 12 of 21
+   tries (0 of 21 at 100-200 Hz).
 5. **End a trajectory like this:** send the final target, wait for status 2, wait until
    the motor is at rest, then read `0x31` and compare it with the target. Do not send a
    new, unrelated move while the motor is still finishing the stream.
@@ -182,12 +183,45 @@ than about 100 counts short on the return leg:
 
 | Stream rate | Ended in the wrong place | Traces |
 |---|---|---|
-| 400, 500 and 2000 Hz | 5 of 6 | `q7_command_rate_01`, `q7c_stream_then_move_01`, `q7e_stream_variants_01` |
-| 100 and 200 Hz | 0 of 5 | `q7_command_rate_01`, `q7c_stream_then_move_01` |
+| 400, 500 and 2000 Hz | 12 of 21 | `q7_command_rate_01`, `q7c_stream_then_move_01`, `q7e_stream_variants_01`, `q7f_wrong_move_probe_01`, `_03`, `_04` |
+| 100 and 200 Hz | 0 of 21 | `q7_command_rate_01`, `q7c_stream_then_move_01`, `q7f_wrong_move_probe_05`, `_06` |
+
+**What the motor does: it runs an old command from the stream again.** The probe
+(`q7f_wrong_move_probe`) polled position, angle error and state every 20 ms:
+
+1. The motor first carries out the follow-up move and reaches its target (within about
+   100 counts), without sending status 2.
+2. It then turns round and runs to a point the stream had passed earlier, at the speed
+   the stream carried at that point, not at the follow-up move's speed.
+3. It stops there and sends the one status 2.
+
+In the case recorded in full, the angle error stayed under 110 counts throughout, so
+the motor's controller was following its plan; the plan was wrong. Evidence that the plan is an old stream command:
+
+| Stream | Follow-up speed | Ended at (counts from target) | Top speed seen | Speed the stream carried at that target |
+|---|---|---|---|---|
+| 1 rev, peak 49 | 30 | +9927 | 48 | 48 |
+| 1 rev, peak 49 | 60 | +7264 | 50 | 49 |
+| 1.5 rev, peak 73 | 20 | +20030 | 58 | 57 |
+| 1.5 rev, peak 73 | 20 | +16118 | 71 | 69 |
+| 1.5 rev, peak 73 | 20 | +22782 | 41 | 39 |
+| 1.5 rev, peak 73 | 20 | +4308 | 45 | 56 (run too short to reach it) |
+| 1.5 rev, peak 73 | 20 | +3876 | 43 | 54 (run too short to reach it) |
+
+- **Which old command it picks is not predictable.** The end points are spread over the
+  whole stream. In the first case the matching command had been sent 1.3 s or 3.1 s
+  before the follow-up move (the path passes each point twice), hundreds of commands back.
+- **No extra frame was on the bus.** Every command had been acknowledged, and both the
+  driver's log and the candump show only the follow-up move.
+- **The rate decides, not the lag.** With the larger stream the motor was still moving
+  when the follow-up move was sent in all 24 tries: 5 of 8 went wrong at 500 Hz, 0 of 16
+  at 100 and 200 Hz.
+- **A move from rest afterwards works normally.**
 
 What did **not** trigger it:
 
-- Sending the follow-up move after the motor had completed and come to rest (3 of 3 ok).
+- Sending the follow-up move after the motor had completed and come to rest (3 of 3 ok,
+  and 13 more in the probe runs where the motor had already arrived).
 - A single replaced move at any speed tested, including speed 3 then 30 (12 of 12 ok,
   `q7b_wrong_move_01`).
 - Bursts of up to 200 commands 1.2 to 5 ms apart with a fixed speed (26 of 26 ok,
@@ -195,8 +229,10 @@ What did **not** trigger it:
 - A fast stream with a fixed speed of 50, or without a reversal (6 of 6 ok, but in the
   fixed-speed runs the motor had already arrived).
 
-The cause is not known. Five or six cases per group is little; "200 Hz is safe" is not proven.
-This is why the recommendation above says to verify the position after every trajectory.
+Why the motor keeps an old command, and what makes it run one, is not known; that is
+inside its firmware. 21 clean tries at 100-200 Hz make that range look safe, and do not
+prove it. This is why the recommendation above says to verify the position after every
+trajectory.
 The 1000 Hz trial in the table started from such a wrong place, so its tracking figures
 are meaningless.
 
@@ -333,6 +369,10 @@ Traces: `check_extras_02`, `q14_speed_reading_01`, `configure_motor_01`.
   tripped state was not seen.
 - **Release protection (`0x3D`) answers status 0 when nothing is tripped.** The driver
   raises `MotorError` for it, as for any status 0. Releasing a real trip was not tested.
+- **Set zero (`0x92`)** makes the current position read 0 without moving the shaft
+  (external encoder: 0 counts of movement, twice). Moves afterwards use the new zero.
+  Its reply takes 27 to 34 ms, against 1 ms for other commands, so allow for that.
+  Whether the zero survives a power cycle was not tested. Trace: `check_set_zero_01`.
 - **Not sent to the motor:** set working current (`0x83`) and set work mode (`0x82`).
   They are built from the manual's layout and tested against synthetic replies only,
   because the motor already holds the standard values. Set CanRSP (`0x8C`) was sent in

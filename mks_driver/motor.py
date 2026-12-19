@@ -43,6 +43,7 @@ READ_PROTECTION = 0x3E
 SET_WORK_MODE = 0x82
 SET_WORKING_CURRENT = 0x83
 SET_RESPOND = 0x8C
+SET_ZERO = 0x92
 QUERY_STATUS = 0xF1
 ENABLE = 0xF3
 MOVE_ABS_AXIS = 0xF5
@@ -183,6 +184,17 @@ class Motor:
         """
         self.bus.send(self.can_id, EMERGENCY_STOP)
         self._status(self.bus.wait_reply(self.can_id, EMERGENCY_STOP, self.timeout_s))
+
+    # ---------------- Homing ----------------
+
+    def set_zero(self) -> None:
+        """Make the current position the zero of the encoder count (0x92).
+
+        The motor does not move. Afterwards read_encoder() counts from here, and
+        move_abs() targets are measured from here. Call it at rest. Any position
+        the caller remembered from before is no longer valid.
+        """
+        self._status(self.send_raw(SET_ZERO))
 
     # ---------------- Settings stored in the motor ----------------
     #

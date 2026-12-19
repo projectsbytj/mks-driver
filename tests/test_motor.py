@@ -395,3 +395,11 @@ def test_recorded_release_with_nothing_tripped_raises(rig):
     fake.replies[reply(0x3D)] = [bytes.fromhex("3d003e")]
     with pytest.raises(MotorError):
         motor.release_protection()
+
+
+def test_recorded_set_zero(rig):
+    """Request 92 93 and reply 92 01 94, recorded in traces/check_set_zero_01.can.csv."""
+    motor, fake, _ = rig
+    fake.replies[bytes.fromhex("9293")] = [bytes.fromhex("920194")]
+    motor.set_zero()
+    assert fake.sent == [bytes.fromhex("9293")]
