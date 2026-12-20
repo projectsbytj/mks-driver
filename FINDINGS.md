@@ -568,20 +568,23 @@ What to do about it:
 - Also seen here: **the encoder reading restarts at 0 (within 1 count) when the motor is
   powered on**, twice out of twice.
 
-## A reply with one byte changed (found from a ROS node, after v0.1.0)
+## An extra reply with one byte changed (found from a ROS node, after v0.1.0)
 
-Trace: `ros_bad_checksum_01` (the driver's frame log, last 400 frames of the run).
+Trace: `ros_bad_checksum_01` (the driver's frame log, last 380 frames of the run; the
+bad frame is its last line).
 
-During a slow streamed move the encoder reply `31 ff ff ff ff f2 85 a5` arrived as
-`31 ff f8 ff ff f2 85 a5`: one byte different, checksum unchanged, so the checksum no
-longer matched. The neighbouring replies read `f2 8b` and then lower, so the value was
-plausible and only the one byte was wrong. The interface counted no CAN errors. Where the
-byte changed (motor, adapter firmware or the serial link of the slcan adapter) is not
-known. It was the first such frame in about 270,000 received that day.
+During a slow streamed move, one encoder request was answered twice. First the correct
+reply, `31 ff ff ff ff f2 85 a5`, and directly after it a second frame,
+`31 ff f8 ff ff f2 85 a5`: the same reply with one byte changed and the checksum left
+as it was, so the checksum no longer matched. Nothing had been sent in between. The
+interface counted no CAN errors. Where the second frame came from (motor, adapter
+firmware or the serial link of the slcan adapter) is not known. It was the first such
+frame in about 270,000 received that day.
 
 The driver did what it promises: the reader stopped and every later call raised
 `BusError`. For a program that must keep running, `Bus(drop_bad_checksums=True)` now
-drops and counts such a frame instead; the default is unchanged.
+drops and counts such a frame instead; the default is unchanged. In this case the real
+reply had already arrived, so with that setting nothing would have been lost.
 
 ## Errors in the manual
 

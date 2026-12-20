@@ -183,8 +183,9 @@ class Bus:
         except frame.ChecksumError:
             if not self._drop_bad_checksums:
                 raise
-            # Seen on the bench: one reply in about 270,000 arrived with one
-            # byte changed (FINDINGS.md). The frame is already in the log.
+            # Seen on the bench: once in about 270,000 frames, a reply was
+            # followed by a second copy with one byte changed (FINDINGS.md).
+            # The frame is already in the log.
             with self._changed:
                 self.bad_checksum_count += 1
                 self.last_bad_frame = f"ID {message.arbitration_id:#05x}, data {data.hex(' ')}"

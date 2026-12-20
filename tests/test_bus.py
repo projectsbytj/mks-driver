@@ -1,8 +1,8 @@
 """A received frame with a wrong checksum: stop (default) or drop and count.
 
 The bad frame is the one recorded from the bench in
-traces/ros_bad_checksum_01.can.csv: an encoder reply whose second payload byte
-arrived as f8 instead of ff.
+traces/ros_bad_checksum_01.can.csv: a second copy of an encoder reply, with
+one payload byte changed from ff to f8, that arrived right after the real one.
 """
 
 import queue
