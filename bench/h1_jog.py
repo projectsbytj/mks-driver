@@ -2,7 +2,7 @@
 
 The rig has a limit switch and only 270 degrees of travel, so the direction
 must be known before homing. This moves the shaft a small, fixed distance,
-waits so it can be watched, and moves back.
+holds for 5 s so it can be watched, and moves back.
 
     python -m bench.h1_jog [counts]      default -228 (5 degrees, negative)
 
@@ -16,7 +16,7 @@ from bench import safety
 from bench.session import bench_session
 from mks_driver import motor as mks
 
-LIMITS = safety.Limits(max_speed=10, window_counts=500)  # 11 degrees at most
+LIMITS = safety.Limits(max_speed=10, window_counts=700)  # 15 degrees at most
 
 
 def _move_watching_switch(s, target: int, idle_level: int) -> None:
@@ -40,7 +40,7 @@ def main(counts: int = -228) -> int:
         there = s.positions()
         print(f"jogged {counts} counts: motor {before[0]} -> {there[0]}, "
               f"external {before[1]} -> {there[1]}, IN_1 = {s.motor.read_io() & 1}")
-        time.sleep(3.0)  # time to see where it went
+        time.sleep(5.0)  # time to see where it went
         _move_watching_switch(s, s.start, idle)
         print(f"back at {s.positions()[0]}")
     return 0
