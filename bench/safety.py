@@ -29,6 +29,9 @@ class Limits:
             position, in motor encoder counts. Checked for position targets,
             and by the watchdog during speed mode.
         max_speed_run_s: longest single speed-mode run.
+        lowest, highest: absolute encoder counts the motor must stay between,
+            for a rig with mechanical end stops. None = no such bound. They
+            apply on top of window_counts.
     """
 
     max_speed: int = 300
@@ -36,6 +39,8 @@ class Limits:
     max_acc: int = 100
     window_counts: int = 32768  # +/-2 motor revolutions
     max_speed_run_s: float = 3.0
+    lowest: int | None = None
+    highest: int | None = None
 
 
 BENCH = Limits()
@@ -57,6 +62,8 @@ def check_target(start: int, target: int, limits: Limits = BENCH) -> None:
         raise LimitError(
             f"target {target} is more than {limits.window_counts} counts from the start {start}"
         )
+    if not _inside_range(target, limits):
+        raise LimitError(f"target {target} is outside {limits.lowest}..{limits.highest}")
 
 
 def check_stop_acc(acc: int, limits: Limits = BENCH) -> None:
@@ -71,4 +78,10 @@ def check_run_time(seconds: float, limits: Limits = BENCH) -> None:
 
 
 def inside_window(start: int, position: int, limits: Limits = BENCH) -> bool:
-    return abs(position - start) <= limits.window_counts
+    return abs(position - start) <= limits.window_counts and _inside_range(position, limits)
+
+
+def _inside_range(position: int, limits: Limits) -> bool:
+    if limits.lowest is not None and position < limits.lowest:
+        return False
+    return limits.highest is None or position <= limits.highest

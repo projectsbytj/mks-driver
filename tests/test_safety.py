@@ -52,3 +52,16 @@ def test_wider_limits_are_per_call_and_leave_the_default_alone():
         safety.check_speed_acc(3000, 101, wide)  # acc was not widened
     with pytest.raises(safety.LimitError):
         safety.check_speed_acc(301, 10)  # the default is unchanged
+
+
+def test_absolute_range_for_a_rig_with_end_stops():
+    """lowest/highest bound the position itself, whatever the start was."""
+    rig = safety.Limits(lowest=200, highest=12000)
+    safety.check_target(5000, 200, rig)
+    safety.check_target(5000, 12000, rig)
+    for target in (199, 12001, -1):
+        with pytest.raises(safety.LimitError):
+            safety.check_target(5000, target, rig)
+    assert safety.inside_window(5000, 6000, rig)
+    assert not safety.inside_window(5000, 12001, rig)
+    assert not safety.inside_window(5000, 199, rig)

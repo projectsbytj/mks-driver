@@ -42,7 +42,10 @@ RELEASE_PROTECTION = 0x3D
 READ_PROTECTION = 0x3E
 SET_WORK_MODE = 0x82
 SET_WORKING_CURRENT = 0x83
+SET_PROTECTION = 0x88
 SET_RESPOND = 0x8C
+SET_HOME_PARAMS = 0x90
+GO_HOME = 0x91
 SET_ZERO = 0x92
 QUERY_STATUS = 0xF1
 ENABLE = 0xF3
@@ -193,6 +196,49 @@ class Motor:
 
     # ---------------- Homing ----------------
 
+    def set_home_params(
+        self, trig_high: bool, dir_ccw: bool, speed: int, end_limit: bool
+    ) -> None:
+        """Store the limit-switch homing settings (0x90). Writes flash.
+
+        Args:
+            trig_high: the level of IN_1 that means "switch pressed"
+                (True = high, False = low). "HmTrig" on the screen.
+            dir_ccw: the manual's homeDir bit (False = "CW", True = "CCW").
+                Which way the shaft really turns is recorded in FINDINGS.md.
+            speed: homing speed, 0..3000, same unit as move speeds.
+            end_limit: True makes the switch an end limit as well: the motor
+                refuses to run past it. Per the manual the shaft is then
+                released after homing, and a go_home() is needed before the
+                setting takes effect.
+
+        The last byte of the command (homing mode) is always sent as 0, "use
+        the limit switch". Homing against a hard stop is not offered here; use
+        send_raw() for it.
+        """
+        if not 0 <= speed <= MAX_SPEED:
+            raise ValueError(f"speed must be 0..{MAX_SPEED}, got {speed}")
+        payload = (
+            bytes([int(trig_high), int(dir_ccw)])
+            + frame.pack_uint(speed, 2)
+            + bytes([int(end_limit), 0])
+        )
+        self._status(self.send_raw(SET_HOME_PARAMS, payload))
+
+    def go_home(self) -> int:
+        """Start homing (0x91) and return the status of the first reply.
+
+        The motor turns in the stored direction until IN_1 reaches the stored
+        level, then makes that position zero. THIS MOVE HAS NO TARGET: nothing
+        but the switch ends it, so the caller must watch it and be ready to
+        send emergency_stop(). If the switch is already pressed, the motor
+        first backs off the other way.
+
+        Returns 1 (started). Take the end of homing with
+        wait_done(GO_HOME, timeout): 2 means homed. Status 0 raises MotorError.
+        """
+        return self._status(self.send_raw(GO_HOME))
+
     def set_zero(self) -> None:
         """Make the current position the zero of the encoder count (0x92).
 
@@ -204,7 +250,7 @@ class Motor:
 
     # ---------------- Settings stored in the motor ----------------
     #
-    # These three WRITE TO THE MOTOR'S FLASH: the value survives a power cycle
+    # These WRITE TO THE MOTOR'S FLASH: the value survives a power cycle
     # and changes how the motor behaves for every program that uses it.
 
     def set_working_current(self, milliamps: int) -> None:
@@ -215,6 +261,14 @@ class Motor:
         if not 0 <= milliamps <= MAX_CURRENT_MA:
             raise ValueError(f"current must be 0..{MAX_CURRENT_MA} mA, got {milliamps}")
         self._status(self.send_raw(SET_WORKING_CURRENT, frame.pack_uint(milliamps, 2)))
+
+    def set_protection(self, on: bool) -> None:
+        """Store stall protection on or off, "Protect" (0x88). Writes flash.
+
+        When on, the motor releases the shaft if it detects that it is blocked.
+        It then refuses to move until release_protection() is sent.
+        """
+        self._status(self.send_raw(SET_PROTECTION, bytes([int(on)])))
 
     def set_respond(self, respond: bool, active: bool) -> None:
         """Store which replies motion commands get, "CanRSP" (0x8C). Writes flash.

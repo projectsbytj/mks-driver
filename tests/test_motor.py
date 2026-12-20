@@ -411,3 +411,39 @@ def test_recorded_emergency_stop_at_rest_raises(rig):
     fake.replies[reply(0xF7)] = [reply(0xF7, 0)]
     with pytest.raises(MotorError):
         motor.emergency_stop()
+
+
+def test_synthetic_home_params_frame(rig):
+    """Layout per manual 5.4: trig, dir, speed (2 bytes), EndLimit, mode 0."""
+    motor, fake, _ = rig
+    fake.replies[bytes.fromhex("900100000a00009c")] = [reply(0x90, 1)]
+    motor.set_home_params(trig_high=True, dir_ccw=False, speed=10, end_limit=False)
+    assert fake.sent == [bytes.fromhex("900100000a00009c")]
+
+
+def test_synthetic_home_speed_out_of_range_is_refused(rig):
+    motor, fake, _ = rig
+    with pytest.raises(ValueError):
+        motor.set_home_params(True, False, 3001, False)
+    assert fake.sent == []
+
+
+def test_synthetic_go_home_start_then_done(rig):
+    motor, fake, _ = rig
+    fake.replies[reply(0x91)] = [reply(0x91, 1), reply(0x91, 2)]
+    assert motor.go_home() == 1
+    assert motor.wait_done(mks.GO_HOME, timeout_s=1.0) == 2
+
+
+def test_synthetic_go_home_failure_raises(rig):
+    motor, fake, _ = rig
+    fake.replies[reply(0x91)] = [reply(0x91, 0)]
+    with pytest.raises(MotorError):
+        motor.go_home()
+
+
+def test_synthetic_set_protection(rig):
+    motor, fake, _ = rig
+    fake.replies[reply(0x88, 1)] = [reply(0x88, 1)]
+    motor.set_protection(True)
+    assert fake.sent == [bytes.fromhex("88018a")]
