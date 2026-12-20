@@ -526,6 +526,48 @@ Traces: `check_extras_02`, `q14_speed_reading_01`, `configure_motor_01`.
   because the motor already holds the standard values. Set CanRSP (`0x8C`) was sent in
   question 3.
 
+## Turning a released shaft (found from a ROS node, after v0.1.0)
+
+Traces: `ros_handturn_01` (the fault), `ros_handturn_02_after_power_cycle` (the same
+move working). Both are the driver's frame log only; there is no candump for these runs.
+One trial each.
+
+**After the shaft is turned by hand while released, absolute moves (`0xF5`) no longer
+agree with the encoder reading (`0x31`).** The sequence, with the motor freshly powered
+(encoder reading -1):
+
+1. `0xF3` disable. The reading moved to 21.
+2. The shaft was turned by hand to a mark. The reading followed, to 6254 (+137.4 degrees).
+3. `0xF3` enable. The shaft locked where it was: one 20 ms sample 1.5 degrees off, back
+   within 0.07 degrees 0.1 s later. It did **not** return to its old position.
+4. `0xF5` moves streamed at 50 Hz, speed 1 to 7, acc 100, every target between 6254 and
+   6270, that is, within 16 counts of the reading.
+
+The motor ran away from those targets in the positive direction at about the commanded
+speed: the reading went from 6254 to 6710 in 0.48 s, until the stop form was sent. It
+answered status 1, then status 2, to every one of those moves while doing so. The
+external encoder agreed with the motor's reading throughout (0.09 degrees apart at the
+end), so the reading was right and the move was wrong.
+
+The likely explanation, from outside: the position that absolute moves work from did not
+follow the hand turn, so "go to 6254" was taken as a move of about +6233 counts. This was
+not measured directly, and it was not tested whether the run would have ended after
+exactly that distance.
+
+After a power cycle with the shaft at the same mark, the reading was 0 and the same
+stream (targets 0 to 522, speed 1 to 2) was followed correctly. Final error:
+0.03 degrees on the motor's encoder and 0.06 degrees on the external one.
+
+What to do about it:
+
+- Do not use "release, turn by hand, enable" to place a joint. Place it with the motor
+  unpowered, or drive it there.
+- If a released shaft has been turned, power-cycle the motor before the next `0xF5`.
+- Not tested: whether set zero (`0x92`), homing (`0x91`) or a speed-mode run brings
+  the two back together; whether small turns give small errors; relative moves.
+- Also seen here: **the encoder reading restarts at 0 (within 1 count) when the motor is
+  powered on**, twice out of twice.
+
 ## Errors in the manual
 
 Manual: "MKS SERVO42D/57D_CAN", file V1.0.6 (its title page says V1.0.5).
