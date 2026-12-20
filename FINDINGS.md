@@ -1,6 +1,8 @@
 # Findings
 
-Results from the bench, each with its evidence. All tests ran at speed 150 or less, acc 1-100, within 2 revolutions of the start.
+Results from the bench, each with its evidence. Unless a section says otherwise, tests
+ran at speed 300 or less, acc 1-100, within 2 revolutions of the start. Question 4 went
+to speed 3000; the homing tests ran on a rig with 270 degrees of travel.
 Motor firmware V1.0.6, 16 subdivisions, SR_vFOC, 2000 mA.
 
 ## Read this first: four things the manual does not tell you

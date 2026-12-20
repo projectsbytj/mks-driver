@@ -4,9 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mks-driver"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Minimal, bench-verified CAN driver for the MKS SERVO42D closed-loop stepper"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = ["python-can>=4.6"]
 

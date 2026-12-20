@@ -4,9 +4,10 @@ A small, synchronous Python driver for the **MKS SERVO42D** closed-loop stepper 
 CAN. Every behaviour it relies on is checked on a bench rig against an external encoder,
 because the manual contradicts itself in places.
 
-> **Status: Phases 1-6 of 7.** The core commands, homing with a limit switch, extra
-> reads and settings work, and the motor's reply behaviour is measured (see
-> `FINDINGS.md`). Homing against a hard stop is in the driver but untested.
+> **Status: v0.1.0.** The core commands, homing with a limit switch, extra reads and
+> settings work on one SERVO42D (firmware V1.0.6), and the motor's reply behaviour is
+> measured (see `FINDINGS.md`). Three settings commands are built from the manual and
+> were never sent to the motor: `0x82`, `0x83` and `0x94`.
 >
 > **Read the top of `FINDINGS.md` before relying on this motor:** its "complete" status
 > does not prove it reached the target.
@@ -35,7 +36,7 @@ because the manual contradicts itself in places.
 | `bench/encoder_reader.py` | Reads the external encoder through the ESP32-S3 |
 | `firmware/encoder_esp32s3/` | PlatformIO firmware for that ESP32-S3 |
 | `tests/` | Offline tests; no hardware needed |
-| `traces/` | Recordings from the bench rig, gzipped |
+| `traces/` | Recordings from the bench rig, gzipped (about 50 MB) |
 | `FINDINGS.md` | Bench results and errors found in the manual |
 
 ## Install
@@ -146,6 +147,29 @@ importance (details in `FINDINGS.md`):
 
 The home position repeated within 0.6 degrees over 44 runs.
 
+## Safety notes
+
+The motor does several things the manual does not mention. Each was measured on the
+bench; the evidence is in `FINDINGS.md`.
+
+1. **Check the position after every move.** Status 2 ("complete") does not prove the
+   motor is at its target. Read `read_encoder()` and compare.
+2. **Stream targets at 100 Hz or below.** Faster streams can make the motor run an old
+   command again by itself when its motion ends (2 of 10 streams at 200 Hz, 64 of 80 at
+   500 Hz, 0 of 24 at 50 and 100 Hz).
+3. **After streaming, send an emergency stop three times, 50 ms apart.** A single stop
+   can be followed by that old command.
+4. **`emergency_stop()` raises on a motor at rest.** The motor answers status 0 then.
+5. **Never emergency-stop a homing run that started on the pressed switch.** The motor
+   then needs a power cycle. See Homing above.
+6. **Speed mode runs until stopped.** `run_speed()` has no time limit of its own; the
+   caller must stop it.
+7. **Methods marked "Writes flash" change the motor for every program** and survive a
+   power cycle.
+
+The limits in `bench/safety.py` protect the bench rig only. The driver itself accepts
+the motor's full range.
+
 ## Bench checks
 
 ```bash
@@ -248,3 +272,7 @@ with EncoderReader("/dev/ttyACM0", csv_path="traces/run.csv") as encoder:
 
 Each CSV row is `host_ns,esp_us,count`. Use `host_ns` to line samples up with CAN frames,
 and `esp_us` for speed and acceleration, because its spacing has no USB jitter.
+
+## License
+
+MIT. See `LICENSE`.
