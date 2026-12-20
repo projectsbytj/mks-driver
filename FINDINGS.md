@@ -3,7 +3,7 @@
 Results from the bench, each with its evidence. All tests ran at speed 150 or less, acc 1-100, within 2 revolutions of the start.
 Motor firmware V1.0.6, 16 subdivisions, SR_vFOC, 2000 mA.
 
-## Read this first: two things the manual does not tell you
+## Read this first: four things the manual does not tell you
 
 1. **Status 2 ("complete") does not prove the motor is at its target.** While targets
    are streamed, the motor can keep one of the commands and run it a second time when
@@ -15,6 +15,10 @@ Motor firmware V1.0.6, 16 subdivisions, SR_vFOC, 2000 mA.
    times, 50 ms apart (question 7).
 3. **There are no abort frames.** A move that is replaced never reports anything. Only the
    last command completes (question 2).
+4. **Never emergency-stop a homing run that started on the pressed switch.** The motor
+   first backs off half a revolution. An emergency stop during that back-off left the
+   motor unable to finish moves or to home until it was power-cycled, 2 times out of 2
+   (homing, question 10).
 
 ## Recommended reply handling for streaming trajectories
 
@@ -414,6 +418,87 @@ candump contain the same frames in the same order in all 7 runs.
 - **Ramps look faster than the manual's formula.** A 4096-count move at speed 60, acc 10
   completed in 0.52 s. The formula in section 6.1 gives about 0.86 s. Explained in
   question 5: the motor jumps to about 25 RPM before it ramps.
+
+## Homing with a limit switch (Phase 5)
+
+Rig: a mechanical switch on `IN_1`, reading 0 when free and 1 when pressed. The shaft
+may only turn 270 degrees away from the switch, and homing must run clockwise (seen
+from the shaft end), which is the direction of negative counts. All homing ran at
+speed 10 under a host watchdog (`bench/h2_home.py`).
+
+Stored settings used (`0x90`): trigger high, homeDir 1, speed 10, EndLimit 0.
+
+### 9. Which level and which direction?
+
+- **Trigger level:** with trigger = high the motor stops when `IN_1` goes 0 to 1.
+- **The manual's direction names are reversed on this motor.** homeDir 0 ("CW" in the
+  manual) turned the shaft towards positive counts, away from the switch; the watchdog
+  stopped it after 5 degrees (`h2_home_01`). homeDir 1 ("CCW") homes towards negative
+  counts (`h2_home_02`). Check the direction with a watchdog before trusting it.
+
+### 10. What does go home (`0x91`) reply, and what does the motor do?
+
+Homing that starts away from the switch (44 runs, from 15 to 90 degrees away):
+
+1. Reply status 1 within 1 ms. `0xF1` reads 5 (homing) from then on.
+2. The shaft runs at the stored speed (measured 9.4 RPM for speed 10).
+3. When `IN_1` changes, the motor stops. It overshoots by about 27 counts (0.6 degrees)
+   and settles back; one run swung 100 counts past and the switch chattered.
+4. About 2 s later the encoder is set to 0 at the resting position, `0xF1` returns to 1
+   and status 2 is sent. The shaft rests on the pressed switch, still energised.
+
+- **Status 2 is not guaranteed.** 2 of the 44 runs homed and zeroed correctly but never
+  sent status 2 (`h3_repeat_03`, `h3_repeat_04` run 11). Watch `0xF1` as well: homing is
+  over when it has left 5.
+- **Homing that starts on the pressed switch backs off half a revolution.** The motor
+  turns the other way by 8192 counts (180 degrees) past the point where the switch
+  releases, which was after 80 counts, and only then turns round and homes. The whole
+  run takes 8.1 s at speed 10 and ends with status 2 (4 of 4, `h3_repeat_05`,
+  `h3_repeat_06`, `h4_end_limit_01`). A rig must have that much free travel.
+- **An emergency stop during the back-off breaks the motor until it is power-cycled**
+  (2 of 2, `h3_repeat_01` run 19, `h3_repeat_04` run 19). Afterwards:
+  - moves (`0xF5`) run to their target but never send status 2 (6 of 6),
+  - go home answers status 1, `0xF1` reads 5, and the shaft does not move (6 of 6),
+  - set zero (`0x92`) is not answered and does nothing,
+  - restart (`0x41`) answers status 1 but does not clear it; the encoder keeps its value.
+  Reads still work. Storing the settings again, disabling and enabling the shaft, and
+  releasing protection did not help. An emergency stop during the approach (1 run) or
+  during the 2 s wait at the end (1 run) did no harm.
+
+### 11. How repeatable is the home position?
+
+The external encoder is never zeroed, so its reading at home shows the repeatability.
+Over all 44 approach runs, including across two power cycles, it read between 4 and 8
+of its counts: a spread of 0.6 degrees, measured with a resolution of 0.15 degrees.
+The readings drift slowly up and down through that band from run to run instead of
+scattering, so part of it may come from the rig. The start distance (15 to 90 degrees)
+made no visible difference. Traces: `h3_repeat_01`, `h3_repeat_04`, `h3_repeat_06`.
+
+### 12. What does EndLimit = 1 change?
+
+One run, `h4_end_limit_01`. After storing EndLimit = 1 and homing:
+
+- **The shaft is released after homing** (`0x3A` reads 0), as the manual says.
+- **A move into the pressed switch is refused:** status 1, then status 3, no motion.
+- **A move away works** and energises the shaft again.
+- **A move back to a target past the switch stops at the switch** and releases the
+  shaft, but reports status 2 (complete), not 3, although the target was not reached.
+- **After that the positions no longer agreed.** A second move into the switch
+  reported status 2 without moving, and the next move to 500 ended at 543.
+
+EndLimit = 0 was then stored again and the motor homed normally. Recommendation: leave
+EndLimit off and limit the range in software. The mismatch was seen once and not
+investigated.
+
+### 13. Homing against a hard stop (noLimit)
+
+Not tested. This rig's only stop is the switch itself, which would break. The command
+to set it up (`0x94`) is in the driver, built from the manual and never sent.
+
+### Stall protection (`0x88`)
+
+Now ON in the motor's flash (it was off for Phases 1-6). It never tripped during
+homing. It reacts only after the shaft is blocked, so it does not replace the watchdog.
 
 ## Extra reads and settings (Phase 6)
 

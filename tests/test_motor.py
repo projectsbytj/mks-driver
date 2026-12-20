@@ -413,24 +413,25 @@ def test_recorded_emergency_stop_at_rest_raises(rig):
         motor.emergency_stop()
 
 
-def test_synthetic_home_params_frame(rig):
-    """Layout per manual 5.4: trig, dir, speed (2 bytes), EndLimit, mode 0."""
+def test_recorded_home_params(rig):
+    """Request and reply recorded in traces/h0_home_settings_03.can.csv."""
     motor, fake, _ = rig
-    fake.replies[bytes.fromhex("900100000a00009c")] = [reply(0x90, 1)]
-    motor.set_home_params(trig_high=True, dir_ccw=False, speed=10, end_limit=False)
-    assert fake.sent == [bytes.fromhex("900100000a00009c")]
+    fake.replies[bytes.fromhex("900101000a00009d")] = [bytes.fromhex("900192")]
+    motor.set_home_params(trig_high=True, dir_ccw=True, speed=10, end_limit=False)
+    assert fake.sent == [bytes.fromhex("900101000a00009d")]
 
 
-def test_synthetic_home_speed_out_of_range_is_refused(rig):
+def test_home_speed_out_of_range_is_refused(rig):
     motor, fake, _ = rig
     with pytest.raises(ValueError):
         motor.set_home_params(True, False, 3001, False)
     assert fake.sent == []
 
 
-def test_synthetic_go_home_start_then_done(rig):
+def test_recorded_go_home_start_then_done(rig):
+    """Replies 91 01 93 then 91 02 94, recorded in traces/h2_home_02.can.csv."""
     motor, fake, _ = rig
-    fake.replies[reply(0x91)] = [reply(0x91, 1), reply(0x91, 2)]
+    fake.replies[bytes.fromhex("9192")] = [bytes.fromhex("910193"), bytes.fromhex("910294")]
     assert motor.go_home() == 1
     assert motor.wait_done(mks.GO_HOME, timeout_s=1.0) == 2
 
@@ -442,8 +443,29 @@ def test_synthetic_go_home_failure_raises(rig):
         motor.go_home()
 
 
-def test_synthetic_set_protection(rig):
+def test_recorded_set_protection(rig):
+    """Request 88 01 8a and reply 88 01 8a, recorded in traces/h0_home_settings_02.can.csv."""
     motor, fake, _ = rig
-    fake.replies[reply(0x88, 1)] = [reply(0x88, 1)]
+    fake.replies[bytes.fromhex("88018a")] = [bytes.fromhex("88018a")]
     motor.set_protection(True)
     assert fake.sent == [bytes.fromhex("88018a")]
+
+
+def test_recorded_move_into_end_limit_ends_with_status_3(rig):
+    """A move to -40 on the pressed switch with EndLimit on: f5 01 then f5 03.
+
+    Recorded in traces/h4_end_limit_01.can.csv.
+    """
+    motor, fake, _ = rig
+    request = bytes.fromhex("f5000a0affffd8e0")
+    fake.replies[request] = [bytes.fromhex("f501f7"), bytes.fromhex("f503f9")]
+    assert motor.move_abs(speed=10, acc=10, target=-40) == 1
+    assert motor.wait_done(mks.MOVE_ABS_AXIS, timeout_s=1.0) == mks.STATUS_END_LIMIT
+
+
+def test_synthetic_nolimit_home_params_frame(rig):
+    """Layout per manual 5.4: return distance (4 bytes), current (2 bytes)."""
+    motor, fake, _ = rig
+    fake.replies[reply(0x94, 0, 0, 0x20, 0, 0x01, 0x90)] = [reply(0x94, 1)]
+    motor.set_nolimit_home_params(0x2000, 400)
+    assert fake.sent == [reply(0x94, 0, 0, 0x20, 0, 0x01, 0x90)]

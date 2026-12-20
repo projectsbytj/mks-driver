@@ -4,9 +4,9 @@ A small, synchronous Python driver for the **MKS SERVO42D** closed-loop stepper 
 CAN. Every behaviour it relies on is checked on a bench rig against an external encoder,
 because the manual contradicts itself in places.
 
-> **Status: Phases 1-4 and 6 of 7.** The core commands, extra reads and settings work,
-> and the motor's reply behaviour is measured (see `FINDINGS.md`). Homing (Phase 5) is
-> not implemented yet, apart from `set_zero()`.
+> **Status: Phases 1-6 of 7.** The core commands, homing with a limit switch, extra
+> reads and settings work, and the motor's reply behaviour is measured (see
+> `FINDINGS.md`). Homing against a hard stop is in the driver but untested.
 >
 > **Read the top of `FINDINGS.md` before relying on this motor:** its "complete" status
 > does not prove it reached the target.
@@ -82,6 +82,10 @@ about 25 RPM first.
 | `set_working_current(mA)` | `0x83` | Nothing. **Writes flash.** |
 | `set_respond(respond, active)` | `0x8C` | Nothing. **Writes flash.** |
 | `set_work_mode(mode)` | `0x82` | Nothing. **Writes flash.** |
+| `set_protection(on)` | `0x88` | Nothing. Stall protection on or off. **Writes flash.** |
+| `set_home_params(trig_high, dir_ccw, speed, end_limit)` | `0x90` | Nothing. **Writes flash.** |
+| `set_nolimit_home_params(return_counts, mA)` | `0x94` | Nothing. **Writes flash.** Never sent to the real motor. |
+| `go_home()` | `0x91` | Immediate status, 1 = started. Runs until the switch; see Homing below. |
 | `set_zero()` | `0x92` | Nothing. The current position becomes 0; the motor does not move. |
 | `enable(on)` | `0xF3` | Nothing |
 | `move_abs(speed, acc, target, replace=False)` | `0xF5` | Immediate status, 1 = starting |
@@ -118,6 +122,30 @@ assert abs(motor.read_encoder() - targets[-1]) < 20      # status 2 alone is not
 whenever it briefly catches up), and raises if one of them reports a failure. The stop
 methods always work this way.
 
+## Homing
+
+```python
+motor.set_home_params(trig_high=True, dir_ccw=True, speed=10, end_limit=False)  # once; writes flash
+motor.go_home()                                    # status 1: started
+motor.wait_done(mks.GO_HOME, timeout_s=12.0)       # status 2: homed, encoder now reads 0
+```
+
+Homing has no target: only the switch ends it. Measured on the bench, in order of
+importance (details in `FINDINGS.md`):
+
+1. **Watch it from the host.** Poll `read_encoder()` while it runs and stop it if it
+   turns the wrong way or travels too far. `bench/h2_home.py` does this.
+2. **The direction bit is the reverse of the manual.** `dir_ccw=True` homes towards
+   negative counts. Find the right value with a watchdog, not from the manual.
+3. **If the switch is already pressed, the motor first backs off 180 degrees.** Do not
+   send an emergency stop during that back-off: the motor then needs a power cycle.
+4. **Status 2 can be missing** (2 runs of 44). `query_status()` reads 5 while homing
+   runs and 1 when it is over.
+5. **Leave `end_limit` off** and limit the range in your own code. With it on, the
+   shaft is released after homing and later moves did not behave consistently.
+
+The home position repeated within 0.6 degrees over 44 runs.
+
 ## Bench checks
 
 ```bash
@@ -131,7 +159,9 @@ Each script prints what it measured and `PASS` or `FAIL`, and records its logs u
 within 2 revolutions of the start. Any error or Ctrl+C sends an emergency stop.
 
 A script that needs more passes its own `safety.Limits` to `bench_session()`, which
-prints them when the run starts. Only `q4b_high_speed` does (speed up to 3000).
+prints them when the run starts. `q4b_high_speed` does (speed up to 3000), and the
+homing scripts (`h1_jog` to `h4_end_limit`) use narrower limits with an absolute range,
+for a rig with only 270 degrees of travel.
 
 ### Configuring a motor
 

@@ -47,6 +47,7 @@ SET_RESPOND = 0x8C
 SET_HOME_PARAMS = 0x90
 GO_HOME = 0x91
 SET_ZERO = 0x92
+SET_NOLIMIT_HOME = 0x94
 QUERY_STATUS = 0xF1
 ENABLE = 0xF3
 MOVE_ABS_AXIS = 0xF5
@@ -205,12 +206,16 @@ class Motor:
             trig_high: the level of IN_1 that means "switch pressed"
                 (True = high, False = low). "HmTrig" on the screen.
             dir_ccw: the manual's homeDir bit (False = "CW", True = "CCW").
-                Which way the shaft really turns is recorded in FINDINGS.md.
+                Measured: True homes towards NEGATIVE counts, which is
+                clockwise seen from the shaft end, so the manual's names are
+                the wrong way round for this motor.
             speed: homing speed, 0..3000, same unit as move speeds.
-            end_limit: True makes the switch an end limit as well: the motor
-                refuses to run past it. Per the manual the shaft is then
-                released after homing, and a go_home() is needed before the
-                setting takes effect.
+            end_limit: True makes the switch an end limit as well. Measured:
+                the shaft is then released after homing, and a move into the
+                pressed switch ends with status 3 without moving. Later moves
+                were not consistent (FINDINGS.md, homing), so prefer False and
+                limit the range in software. A go_home() is needed after
+                changing this.
 
         The last byte of the command (homing mode) is always sent as 0, "use
         the limit switch". Homing against a hard stop is not offered here; use
@@ -229,13 +234,20 @@ class Motor:
         """Start homing (0x91) and return the status of the first reply.
 
         The motor turns in the stored direction until IN_1 reaches the stored
-        level, then makes that position zero. THIS MOVE HAS NO TARGET: nothing
-        but the switch ends it, so the caller must watch it and be ready to
-        send emergency_stop(). If the switch is already pressed, the motor
-        first backs off the other way.
+        level, stops, and two seconds later makes that position zero. THIS
+        MOVE HAS NO TARGET: nothing but the switch ends it, so the caller must
+        watch it and be ready to send emergency_stop().
 
         Returns 1 (started). Take the end of homing with
         wait_done(GO_HOME, timeout): 2 means homed. Status 0 raises MotorError.
+
+        Measured on the bench (FINDINGS.md, homing):
+        * If the switch is already pressed, the motor first backs off by HALF
+          A REVOLUTION, far beyond where the switch releases, then homes.
+        * An emergency stop during that back-off leaves the motor unable to
+          finish moves or to home until it is power-cycled.
+        * About 1 run in 40 ended without the status 2 reply although homing
+          had finished. query_status() leaving 5 shows the end as well.
         """
         return self._status(self.send_raw(GO_HOME))
 
@@ -247,6 +259,23 @@ class Motor:
         the caller remembered from before is no longer valid.
         """
         self._status(self.send_raw(SET_ZERO))
+
+    def set_nolimit_home_params(self, return_counts: int, milliamps: int) -> None:
+        """Store the settings for homing against a hard stop (0x94). Writes flash.
+
+        NOT SENT TO THE REAL MOTOR YET: built from the manual's layout only.
+
+        Args:
+            return_counts: how far the motor backs away from the stop before it
+                sets zero, in encoder counts (0x4000 = one revolution).
+            milliamps: the current used while it pushes against the stop.
+        """
+        if not 0 <= return_counts <= 0xFFFFFFFF:
+            raise ValueError(f"return_counts must fit 32 bits, got {return_counts}")
+        if not 0 <= milliamps <= MAX_CURRENT_MA:
+            raise ValueError(f"current must be 0..{MAX_CURRENT_MA} mA, got {milliamps}")
+        payload = frame.pack_uint(return_counts, 4) + frame.pack_uint(milliamps, 2)
+        self._status(self.send_raw(SET_NOLIMIT_HOME, payload))
 
     # ---------------- Settings stored in the motor ----------------
     #

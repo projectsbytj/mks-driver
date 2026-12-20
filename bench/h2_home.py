@@ -36,7 +36,7 @@ MAX_TRAVEL = COUNTS_PER_REV * 285 // 360  # the rig allows 270 degrees
 BACK_OFF = COUNTS_PER_REV * 200 // 360  # allowed wrong-way travel when starting on the switch
 
 
-def home_watched(s, direction: int, timeout_s: float = 8.0, allow_pressed: bool = False) -> dict:
+def home_watched(s, direction: int, timeout_s: float = 12.0, allow_pressed: bool = False) -> dict:
     """Run one go-home under the watchdog described above and return what happened.
 
     Args:
@@ -102,7 +102,7 @@ def home_watched(s, direction: int, timeout_s: float = 8.0, allow_pressed: bool 
     }
 
 
-def main(direction: int, timeout_s: float = 8.0) -> int:
+def main(direction: int, timeout_s: float = 12.0) -> int:
     with bench_session("h2_home") as s:
         result = home_watched(s, direction, timeout_s)
         with open(f"{s.stem}.json", "x") as out:
