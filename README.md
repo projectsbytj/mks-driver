@@ -102,6 +102,8 @@ Errors:
 - `MotorError`: the motor replied with status 0, or with an unexpected length.
 - `ReplyTimeout`: no reply arrived. After `wait_done()` the motor may still be moving.
 - `BusError`: the reader thread stopped, for example on a frame with a bad checksum.
+  `Bus(..., drop_bad_checksums=True)` drops and counts such frames instead
+  (`bad_checksum_count`, `last_bad_frame`); the waiting call then gets a `ReplyTimeout`.
 - `ValueError` / `OverflowError`: a value is outside the protocol's range. Nothing is sent.
 
 A move replies twice: status 1 at once, and status 2 when the motion ends. By default a

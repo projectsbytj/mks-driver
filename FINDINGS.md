@@ -568,6 +568,21 @@ What to do about it:
 - Also seen here: **the encoder reading restarts at 0 (within 1 count) when the motor is
   powered on**, twice out of twice.
 
+## A reply with one byte changed (found from a ROS node, after v0.1.0)
+
+Trace: `ros_bad_checksum_01` (the driver's frame log, last 400 frames of the run).
+
+During a slow streamed move the encoder reply `31 ff ff ff ff f2 85 a5` arrived as
+`31 ff f8 ff ff f2 85 a5`: one byte different, checksum unchanged, so the checksum no
+longer matched. The neighbouring replies read `f2 8b` and then lower, so the value was
+plausible and only the one byte was wrong. The interface counted no CAN errors. Where the
+byte changed (motor, adapter firmware or the serial link of the slcan adapter) is not
+known. It was the first such frame in about 270,000 received that day.
+
+The driver did what it promises: the reader stopped and every later call raised
+`BusError`. For a program that must keep running, `Bus(drop_bad_checksums=True)` now
+drops and counts such a frame instead; the default is unchanged.
+
 ## Errors in the manual
 
 Manual: "MKS SERVO42D/57D_CAN", file V1.0.6 (its title page says V1.0.5).

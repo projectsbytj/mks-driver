@@ -13,6 +13,12 @@ What this module does, and nothing more:
 Nothing is retried, dropped or reordered. Frames that nobody waits for stay in
 their queue until someone takes them with wait_reply() or drain().
 
+One exception, and only if asked for: with drop_bad_checksums=True a received
+frame whose checksum is wrong is logged, counted and thrown away, instead of
+stopping the reader. Whoever waited for that reply gets a ReplyTimeout and can
+see from bad_checksum_count why. A program that must keep running (a robot's
+control loop) needs this; a bench test that wants to notice everything does not.
+
 The motor answers on its own CAN ID, so a request and its reply look alike apart
 from their direction. This program does not receive its own frames, but it would
 see the requests of ANOTHER program on the bus and file them as replies. Only
@@ -48,6 +54,10 @@ class Bus:
             be logged. An existing file is never overwritten.
         can_bus: an already open python-can bus to use instead of `channel`.
             Tests pass a fake here to replay recorded frames.
+        drop_bad_checksums: False (the default): a received frame with a wrong
+            checksum stops the reader, and every later call raises BusError.
+            True: such a frame is logged, counted in bad_checksum_count and
+            dropped; the reader keeps running.
     """
 
     def __init__(
@@ -56,7 +66,13 @@ class Bus:
         *,
         log_path: str | Path,
         can_bus: can.BusABC | None = None,
+        drop_bad_checksums: bool = False,
     ):
+        self._drop_bad_checksums = drop_bad_checksums
+        #: Frames dropped because of a wrong checksum (drop_bad_checksums=True).
+        self.bad_checksum_count = 0
+        #: The most recent such frame, as "ID 0x001, data ..", for error messages.
+        self.last_bad_frame = ""
         self._log = open(log_path, "x", encoding="ascii")
         self._log.write("mono_ns,dir,can_id,data\n")
         self._log_lock = threading.Lock()
@@ -162,7 +178,17 @@ class Bus:
         self._write_log("RX", message.arbitration_id, data)
         if message.is_error_frame or message.is_extended_id or message.is_remote_frame:
             raise BusError(f"unexpected kind of CAN frame: {message}")
-        parsed = frame.parse_frame(message.arbitration_id, data)
+        try:
+            parsed = frame.parse_frame(message.arbitration_id, data)
+        except frame.ChecksumError:
+            if not self._drop_bad_checksums:
+                raise
+            # Seen on the bench: one reply in about 270,000 arrived with one
+            # byte changed (FINDINGS.md). The frame is already in the log.
+            with self._changed:
+                self.bad_checksum_count += 1
+                self.last_bad_frame = f"ID {message.arbitration_id:#05x}, data {data.hex(' ')}"
+            return
         with self._changed:
             self._queues[(parsed.can_id, parsed.cmd)].append(parsed)
             self._changed.notify_all()
