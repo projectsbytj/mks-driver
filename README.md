@@ -168,6 +168,13 @@ bench; the evidence is in `FINDINGS.md`.
    caller must stop it.
 7. **Methods marked "Writes flash" change the motor for every program** and survive a
    power cycle.
+8. **Never place a joint by "release, turn by hand, enable".** After that, absolute moves
+   run off in the direction of the hand turn. Home the motor or power-cycle it first.
+9. **Stall protection releases the shaft by itself** after about a second of being
+   blocked. The only signs are status 0 on the next move (`MotorError`) and
+   `read_protection()`. On an arm, the joint is then free.
+10. **Below about 5 RPM the shaft moves one full step (1.8 degrees) at a time.** Gear the
+    motor so that it runs faster if slow motion must be smooth.
 
 The limits in `bench/safety.py` protect the bench rig only. The driver itself accepts
 the motor's full range.

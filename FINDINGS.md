@@ -5,7 +5,7 @@ ran at speed 300 or less, acc 1-100, within 2 revolutions of the start. Question
 to speed 3000; the homing tests ran on a rig with 270 degrees of travel.
 Motor firmware V1.0.6, 16 subdivisions, SR_vFOC, 2000 mA.
 
-## Read this first: four things the manual does not tell you
+## Read this first: seven things the manual does not tell you
 
 1. **Status 2 ("complete") does not prove the motor is at its target.** While targets
    are streamed, the motor can keep one of the commands and run it a second time when
@@ -21,6 +21,15 @@ Motor firmware V1.0.6, 16 subdivisions, SR_vFOC, 2000 mA.
    first backs off half a revolution. An emergency stop during that back-off left the
    motor unable to finish moves or to home until it was power-cycled, 2 times out of 2
    (homing, question 10).
+5. **Never place a joint by "release, turn by hand, enable".** Absolute moves then run
+   off in the direction of the hand turn, whatever target is sent, while the encoder
+   reading stays right. Homing or a power cycle clears it; a stop does not ("Turning a
+   released shaft").
+6. **Stall protection releases a blocked shaft by itself after about one second** and
+   tells the host only through status 0 on its next move. A joint on an arm is then
+   free to fall ("Stall protection trips when the shaft is held").
+7. **Below about 5 RPM the shaft moves one full step (1.8 degrees) at a time.** No way of
+   sending commands smooths it ("Below about 5 RPM...").
 
 ## Recommended reply handling for streaming trajectories
 
@@ -491,6 +500,10 @@ One run, `h4_end_limit_01`. After storing EndLimit = 1 and homing:
 EndLimit = 0 was then stored again and the motor homed normally. Recommendation: leave
 EndLimit off and limit the range in software. The mismatch was seen once and not
 investigated.
+
+A possible cause, found later and not tested here: in this run the shaft was released
+while positions were still being commanded, and a released shaft that moves makes
+absolute moves disagree with the encoder (see "Turning a released shaft").
 
 ### 13. Homing against a hard stop (noLimit)
 
