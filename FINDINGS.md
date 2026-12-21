@@ -501,6 +501,7 @@ to set it up (`0x94`) is in the driver, built from the manual and never sent.
 
 Now ON in the motor's flash (it was off for Phases 1-6). It never tripped during
 homing. It reacts only after the shaft is blocked, so it does not replace the watchdog.
+What a trip looks like is in "Stall protection trips when the shaft is held".
 
 ## Extra reads and settings (Phase 6)
 
@@ -513,8 +514,9 @@ Traces: `check_extras_02`, `q14_speed_reading_01`, `configure_motor_01`.
   and its sign follows the encoder. For a live speed, difference two `0x31` readings.
 - **Angle error (`0x39`)** is 0 at rest and stayed within 195 units (1.4 degrees) during
   30 RPM runs with ramps. The unit is 1/51200 of a revolution, not encoder counts.
-- **Stall protection state (`0x3E`)** reads 0. Protection is off on this motor, so a
-  tripped state was not seen.
+- **Stall protection state (`0x3E`)** reads 0. Protection was off on this motor then, so
+  a tripped state was not seen here. It was seen later: see "Stall protection trips when
+  the shaft is held".
 - **Release protection (`0x3D`) answers status 0 when nothing is tripped.** The driver
   raises `MotorError` for it, as for any status 0. Releasing a real trip was not tested.
 - **Set zero (`0x92`)** makes the current position read 0 without moving the shaft
@@ -585,6 +587,41 @@ The driver did what it promises: the reader stopped and every later call raised
 `BusError`. For a program that must keep running, `Bus(drop_bad_checksums=True)` now
 drops and counts such a frame instead; the default is unchanged. In this case the real
 reply had already arrived, so with that setting nothing would have been lost.
+
+## Stall protection trips when the shaft is held (found from a ROS node, after v0.1.0)
+
+Traces: `ros_stall_trip_01` (the driver's frame log from 2.5 s before the refusal to
+1.5 s after it), `ros_stall_trip_02_state` (the first reads of the next program run,
+motor still powered).
+
+Stall protection (`0x88`) was on. A move was streamed at 50 Hz (`0xF5`, speed 5 to 6,
+acc 100, targets moving at about 0.1 rad/s) and the shaft was held by hand.
+
+1. The encoder reading stopped following and stood still within 0.5 degrees for 1.1 s,
+   while the targets moved on to 4.8 degrees ahead. The motor still answered every move
+   with status 1.
+2. Then one move was answered with **status 0** (`f5 00 f6`). The driver raises
+   `MotorError` for it.
+3. Emergency stop (`0xF7`), sent three times directly after, was answered with status 0
+   each time, as for a motor at rest.
+4. The shaft was free: the hand that had been holding it pushed it 81 degrees within
+   0.17 s. The encoder reading followed (5109 to 8808).
+5. Read afterwards: `0x3A` (enabled) = 0, `0x3E` (protection) = **1**, `0xF1` = 1.
+
+So a blocked shaft is released by the motor itself after about one second, and a host
+learns of it only from the status 0 of its next move, or by reading `0x3E` or `0x3A`.
+A host that is not sending moves at that moment is told nothing. On an arm, the joint is
+then free and will fall.
+
+After a power cycle the motor was enabled again, protection read 0, and homing and moves
+worked normally. Not tested: `0x3D` (release protection) on a real trip; whether moves
+are right afterwards without a power cycle, given that the free shaft was turned (see
+"Turning a released shaft"); how the trip time depends on speed and current.
+
+One more number from the same run: an external encoder on the shaft read up to 3 degrees
+less travel than the motor's own encoder while the shaft was being held, and agreed
+again within 0.2 degrees after the next homing. That is the rig's coupling giving under
+load, not the motor.
 
 ## Errors in the manual
 
