@@ -531,8 +531,9 @@ Traces: `check_extras_02`, `q14_speed_reading_01`, `configure_motor_01`.
 ## Turning a released shaft (found from a ROS node, after v0.1.0)
 
 Traces: `ros_handturn_01` (the fault), `ros_handturn_02_after_power_cycle` (the same
-move working). Both are the driver's frame log only; there is no candump for these runs.
-One trial each.
+move working), `ros_handturn_03_home_clears` and `ros_handturn_04_home_clears` (homing
+brings the two back together; see the end of this section). All are the driver's frame
+log only; there is no candump for these runs. One trial each for 01 and 02.
 
 **After the shaft is turned by hand while released, absolute moves (`0xF5`) no longer
 agree with the encoder reading (`0x31`).** The sequence, with the motor freshly powered
@@ -564,11 +565,43 @@ What to do about it:
 
 - Do not use "release, turn by hand, enable" to place a joint. Place it with the motor
   unpowered, or drive it there.
-- If a released shaft has been turned, power-cycle the motor before the next `0xF5`.
-- Not tested: whether set zero (`0x92`), homing (`0x91`) or a speed-mode run brings
-  the two back together; whether small turns give small errors; relative moves.
+- If a released shaft has been turned, home the motor (`0x91`) or power-cycle it before
+  the next `0xF5`. A stop does not help.
+- Not tested: whether set zero (`0x92`) or a speed-mode run brings the two back
+  together; whether small turns give small errors; relative moves.
 - Also seen here: **the encoder reading restarts at 0 (within 1 count) when the motor is
   powered on**, twice out of twice.
+
+### Homing clears it (two trials)
+
+Tested with a script on the driver, with the motor homed beforehand (reading 0 at the
+limit switch) and holding. Each trial: `0xF3` disable, the shaft turned by hand,
+`0xF3` enable, two small `0xF5` moves (100 counts, speed 3, acc 100) each stopped by
+the script once it had gone 250 counts wrong, then `0x91`, then four `0xF5` moves.
+
+| | Trial 1 (`ros_handturn_03`) | Trial 2 (`ros_handturn_04`) |
+|---|---|---|
+| Reading when released | 9508 | 6142 |
+| Turned by hand | -1885 counts (-41.4 degrees) | +1381 counts (+30.3 degrees) |
+| First `0xF5`, 100 counts in the negative direction | ran on in the negative direction past the target; at rest 395 counts from its start | ran in the POSITIVE direction; at rest 236 counts from its start |
+| Second `0xF5`, the same again | ran on past the target again (348 counts) | ran the wrong way again (282 counts) |
+| `0x91` | status 2 after 4.5 s; reading 0, IN_1 active | status 2 after 4.9 s; reading 0, IN_1 active |
+| `0xF5` to 500, 600, 3000, 6143 (speed 3, 3, 6, 9) | arrived: -1, -4, -5, -1 counts | arrived: -1, -4, -4, -1 counts |
+
+What this shows:
+
+- **The motor runs off in the direction of the hand turn, whatever direction was asked
+  for.** In trial 2 a move of -100 counts ran positive. This fits the explanation above:
+  the position that absolute moves work from stays where the shaft was released, so
+  "go to 7422" from a remembered 6142 is a move of +1280.
+- **Stopping the move does not clear it.** The second move went wrong in the same way.
+- **Homing clears it.** After `0x91` every absolute move arrived within 5 counts
+  (0.11 degrees). No power cycle was needed.
+- The external encoder agreed with the motor's reading at every resting place of both
+  trials, within 0.25 degrees (trial 1) and 0.45 degrees (trial 2).
+
+The runs were stopped with the stop form of `0xF5` and then `0xF7` three times; the
+motor, already at rest, answered status 0 to those, as it does whenever it is already at rest.
 
 ## An extra reply with one byte changed (found from a ROS node, after v0.1.0)
 
