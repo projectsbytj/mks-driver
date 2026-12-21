@@ -656,6 +656,58 @@ less travel than the motor's own encoder while the shaft was being held, and agr
 again within 0.2 degrees after the next homing. That is the rig's coupling giving under
 load, not the motor.
 
+## Below about 5 RPM the shaft moves one full step at a time (measured after v0.1.0)
+
+Trace: `lowspeed_01` (the driver's frame log of all 25 moves; no candump). One run.
+The motor as configured above: SR_vFOC, 2000 mA, acc 100, direct drive with only a
+light pointer on the shaft. The encoder was read with `0x31` every 20 ms. Each move
+started from 5000 counts.
+
+**At low speed the motor does not turn evenly. It rests, creeps, and snaps forward,
+once per full step (1.8 degrees, 82 counts), and it does so by itself: one plain
+`0xF5` move shows it as much as a stream of them.**
+
+Plain moves, one `0xF5` to a target 2600 counts away, nothing else sent:
+
+| Speed | Mean speed measured | Ripple (spread of the speed / its mean) | Time standing still | Longest standstill | Largest step in 20 ms |
+|---|---|---|---|---|---|
+| 1 RPM | 1.01 RPM | 1.57 | 46 % | 200 ms | 49 counts |
+| 2 RPM | 1.96 RPM | 1.26 | 35 % | 80 ms | 65 counts |
+| 3 RPM | 3.04 RPM | 1.05 | 21 % | 40 ms | 71 counts |
+| 5 RPM | 4.94 RPM | 0.95 | 6 % | 20 ms | 76 counts |
+| 8 RPM | 8.51 RPM | 0.74 | 0 % | none | 117 counts |
+
+("Standing still" is a change of at most 1 count between two readings.)
+
+- The mean speed is right. Only the evenness is poor.
+- The resting places are a median of 78 to 80 counts apart at 1 and 2 RPM, and they sit
+  at the same place within each 81.92-count full step (clustering 0.77 and 0.65 on a
+  scale where 1 is "always the same place" and 0 is "anywhere"). They do not line up
+  with the 4-step electrical cycle (0.21, 0.22).
+- A largest step of 49 counts in 20 ms at 1 RPM is about 9 RPM for that moment.
+- From 8 RPM the shaft no longer stops, but its speed still varies (ripple 0.74).
+
+The same motion as a stream of `0xF5` at 50 Hz, the target moving at a steady 0.48,
+0.95, 1.91 and 2.86 RPM, commanded five ways:
+
+| How | Ripple at 0.48 / 0.95 / 1.91 / 2.86 RPM |
+|---|---|
+| Target = where the shaft should be now; speed rounded up, plus a share of the lag | 1.39 / 1.53 / 1.33 / 1.09 |
+| The same with the target 0.1 s ahead | 1.41 / 1.64 / 1.31 / 1.07 |
+| The same with the target 0.3 s ahead | 1.39 / 1.68 / 1.31 / 1.11 |
+| Target 1 s ahead; speed switched between the whole RPM below and above | 1.95 / 1.60 / 1.38 / 1.15 |
+| Target 0.3 s ahead, sent at 10 Hz instead of 50 | 1.95 / 1.91 / 1.59 / 1.39 |
+
+None is better than the plain move at the same speed, so the stepping does not come
+from how the commands are sent. The shaft's position stayed within about 55 to 120
+counts peak to peak of where it should be in all of them.
+
+What this means for a program: it cannot smooth this out with its commands. For
+smooth slow motion of a joint, gear the motor so that it runs above about 5 RPM, or
+expect steps of up to 1.8 degrees of motor angle. Not tested: other working currents,
+the motor's control gains, other work modes, a shaft with real inertia or load. All
+but the last are stored settings.
+
 ## Errors in the manual
 
 Manual: "MKS SERVO42D/57D_CAN", file V1.0.6 (its title page says V1.0.5).
